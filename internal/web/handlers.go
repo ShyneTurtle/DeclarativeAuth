@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"declarativeauth/internal/auth"
 	"declarativeauth/internal/identity"
@@ -356,9 +357,12 @@ func (h *Handlers) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // sanitizeReturnTo only allows same-site relative paths, guarding against
-// open-redirect via a crafted return_to value.
+// open-redirect via a crafted return_to value. Browsers read a backslash as a
+// slash and drop tabs and newlines, so any of those could turn a harmless
+// looking path into "//other-site".
 func sanitizeReturnTo(v string) string {
-	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
+	if !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") ||
+		strings.Contains(v, `\`) || strings.ContainsFunc(v, unicode.IsControl) {
 		return "/"
 	}
 	return v
