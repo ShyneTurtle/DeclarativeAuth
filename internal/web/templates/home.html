@@ -1,77 +1,90 @@
 {{define "content"}}
-{{if .Error}}<p class="error">{{icon "warning"}}{{.Error}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{icon "warning"}}{{.Error}}</p>{{end}}
 
-<p><strong>{{.DisplayName}}</strong> ({{.Username}})<br><span class="muted">{{.Email}}</span></p>
+<section>
+  <h1>{{.DisplayName}}</h1>
+  <p class="muted">{{.Username}}{{if .Email}} · {{.Email}}{{end}}</p>
+</section>
 
-<div class="mfa-row">
-  <button type="submit" form="mfa-form" class="switch {{if or .MFARequired .MFASelfEnabled}}on{{else}}off{{end}}"
-    aria-pressed="{{if or .MFARequired .MFASelfEnabled}}true{{else}}false{{end}}"
-    {{if .MFARequired}}disabled title="Required by policy for your account or group -- can't be turned off here."{{end}}>
-    <span class="switch-track"><span class="switch-thumb"></span></span>
-  </button>
-  <div>
-    <h2>{{icon "shield"}} Two-factor authentication</h2>
-    <p class="muted">{{if .MFARequired}}Enabled (required by policy){{else if .MFASelfEnabled}}Enabled{{else}}Disabled{{end}}</p>
+<section>
+  <div class="mfa-row">
+    <div>
+      <h2 id="mfa-heading">{{icon "shield"}}{{t "account.mfa"}}</h2>
+      <p class="muted">{{if .MFARequired}}{{t "account.mfa_required"}}{{else if .MFASelfEnabled}}{{t "account.mfa_on"}}{{else}}{{t "account.mfa_off"}}{{end}}</p>
+    </div>
+    <button type="submit" form="mfa-form" class="switch {{if or .MFARequired .MFASelfEnabled}}on{{else}}off{{end}}"
+      aria-labelledby="mfa-heading" aria-pressed="{{if or .MFARequired .MFASelfEnabled}}true{{else}}false{{end}}"
+      {{if .MFARequired}}disabled title="{{t "account.mfa_policy_hint"}}"{{end}}>
+      <span class="switch-track"><span class="switch-thumb"></span></span>
+    </button>
   </div>
-</div>
-<form id="mfa-form" method="post" action="/account/mfa" hidden>
-  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <input type="hidden" name="enabled" value="{{if .MFASelfEnabled}}false{{else}}true{{end}}">
-</form>
+  <form id="mfa-form" method="post" action="/account/mfa" hidden>
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="enabled" value="{{if .MFASelfEnabled}}false{{else}}true{{end}}">
+  </form>
+</section>
 
 {{if .TOTPEnabled}}
-<h2>{{icon "key"}} Authenticator app</h2>
-<p class="muted">{{if .TOTPEnrolled}}Set up. Needed, with your password, by services that ask for a code (e.g. the VPN).{{else}}Not set up yet. Required by services that ask for a code (e.g. the VPN) if two-factor authentication applies to you.{{end}}</p>
-<form method="post" action="/account/totp/setup">
-  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <button type="submit" class="secondary">{{if .TOTPEnrolled}}Replace authenticator app{{else}}{{icon "plus"}}Set up authenticator app{{end}}</button>
-</form>
-{{if and .TOTPEnrolled (not .MFARequired)}}
-<form method="post" action="/account/totp/remove" onsubmit="return confirm('Remove your authenticator app?');">
-  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <button type="submit" class="secondary danger small">{{icon "trash"}}Remove</button>
-</form>
-{{end}}
+<section>
+  <h2>{{icon "phone"}}{{t "account.totp"}}</h2>
+  <p class="muted">{{if .TOTPEnrolled}}{{t "account.totp_enrolled"}}{{else}}{{t "account.totp_missing"}}{{end}}</p>
+  <div class="button-row">
+    <form method="post" action="/account/totp/setup">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="secondary">{{if .TOTPEnrolled}}{{t "account.totp_replace"}}{{else}}{{icon "plus"}}{{t "account.totp_setup"}}{{end}}</button>
+    </form>
+    {{if and .TOTPEnrolled (not .MFARequired)}}
+    <form method="post" action="/account/totp/remove" onsubmit="return confirm({{t "account.totp_remove_confirm"}});">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="secondary danger">{{icon "trash"}}{{t "common.remove"}}</button>
+    </form>
+    {{end}}
+  </div>
+</section>
 {{end}}
 
 {{if .PasskeysEnabled}}
-<h2>{{icon "key"}} Passkeys</h2>
-<p class="muted">Log in without a password using your device's fingerprint, face, security key, or password manager.</p>
+<section>
+  <h2>{{icon "key"}}{{t "account.passkeys"}}</h2>
+  <p class="muted">{{t "account.passkeys_intro"}}</p>
 
-{{if .Passkeys}}
-<table>
-  <thead><tr><th>Name</th><th>Added</th><th>Last used</th><th></th></tr></thead>
-  <tbody>
-  {{range .Passkeys}}
-  <tr>
-    <td>{{.Name}}</td>
-    <td>{{.CreatedAt}}</td>
-    <td>{{.LastUsedAt}}</td>
-    <td>
-      <form method="post" action="/webauthn/register/delete" onsubmit="return confirm('Remove this passkey?');">
-        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <input type="hidden" name="credential_id" value="{{.IDBase64}}">
-        <button type="submit" class="secondary danger small">{{icon "trash"}}Remove</button>
-      </form>
-    </td>
-  </tr>
+  {{if .Passkeys}}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>{{t "account.passkey_name"}}</th><th>{{t "account.passkey_added"}}</th><th>{{t "account.passkey_last_used"}}</th><th></th></tr></thead>
+    <tbody>
+    {{range .Passkeys}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td>{{.CreatedAt}}</td>
+      <td>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}{{t "account.passkey_never"}}{{end}}</td>
+      <td class="row-action">
+        <form method="post" action="/webauthn/register/delete" onsubmit="return confirm({{t "account.passkey_remove_confirm"}});">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="credential_id" value="{{.IDBase64}}">
+          <button type="submit" class="secondary danger small">{{icon "trash"}}{{t "common.remove"}}</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}
+  <p class="muted">{{t "account.passkey_none"}}</p>
   {{end}}
-  </tbody>
-</table>
-{{else}}
-<p class="muted">No passkeys registered yet.</p>
-{{end}}
 
-<button id="add-passkey" type="button" class="secondary" hidden>{{icon "plus"}}Add a passkey</button>
-<p id="passkey-status" role="status"></p>
+  <button id="add-passkey" type="button" class="secondary" hidden>{{icon "plus"}}{{t "account.passkey_add"}}</button>
+  <p id="passkey-status" role="status"></p>
 
-<script src="/static/webauthn.js"></script>
-<script>
-  DeclarativeAuthPasskeys.initRegisterButton(
-    document.getElementById('add-passkey'),
-    document.getElementById('passkey-status'),
-    {{.CSRFToken}}
-  );
-</script>
+  <script src="{{static "webauthn.js"}}"></script>
+  <script>
+    DeclarativeAuthPasskeys.initRegisterButton(
+      document.getElementById('add-passkey'),
+      document.getElementById('passkey-status'),
+      {{.CSRFToken}}
+    );
+  </script>
+</section>
 {{end}}
 {{end}}

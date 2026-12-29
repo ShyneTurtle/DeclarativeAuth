@@ -7,6 +7,11 @@
 window.DeclarativeAuthPasskeys = (function () {
   "use strict";
 
+  // Translations embedded by the page, see internal/i18n.
+  function t(key) {
+    return (window.daMessages || {})[key] || key;
+  }
+
   function supported() {
     return !!(window.PublicKeyCredential && navigator.credentials);
   }
@@ -48,8 +53,7 @@ window.DeclarativeAuthPasskeys = (function () {
   }
 
   // encodeCredential converts the browser's PublicKeyCredential result back
-  // into the plain JSON object the server expects, matching the shape
-  // produced natively by credential.toJSON() where available.
+  // into the plain JSON object the server expects.
   function encodeCredential(credential) {
     if (typeof credential.toJSON === "function") {
       return credential.toJSON();
@@ -84,21 +88,39 @@ window.DeclarativeAuthPasskeys = (function () {
   function setStatus(el, message, isError) {
     if (!el) return;
     el.textContent = message || "";
-    el.className = isError ? "error" : "";
+    el.className = isError ? "error" : "muted";
+  }
+
+  // An error whose message is already meant for the user, unlike the
+  // browser's own, which describe() below replaces.
+  function userError(key) {
+    var err = new Error(t(key));
+    err.forUser = true;
+    return err;
+  }
+
+  function describe(err, fallbackKey) {
+    if (err.forUser) return err.message;
+    if (err.name === "NotAllowedError" || err.name === "AbortError") return t("js.passkey.cancelled");
+    return t(fallbackKey);
+  }
+
+  function startCeremony(url, init, errorKey) {
+    return fetch(url, init).then(function (resp) {
+      if (!resp.ok) throw userError(errorKey);
+      return resp.json();
+    });
   }
 
   function register(csrfToken, statusEl, onDone) {
-    setStatus(statusEl, "Follow your browser's prompt to create a passkey…", false);
-    fetch("/webauthn/register/start", { method: "POST", headers: { "X-CSRF-Token": csrfToken } })
-      .then(function (resp) {
-        if (!resp.ok) throw new Error("could not start passkey registration");
-        return resp.json();
-      })
+    setStatus(statusEl, t("js.passkey.create_prompt"), false);
+    startCeremony("/webauthn/register/start", { method: "POST", headers: { "X-CSRF-Token": csrfToken } }, "js.passkey.add_failed")
       .then(function (options) {
         return navigator.credentials.create({ publicKey: decodeCreationOptions(options.publicKey) });
       })
       .then(function (credential) {
-        var name = (window.prompt("Name this passkey (e.g. \"MacBook Touch ID\")", "Passkey") || "Passkey").slice(0, 100);
+        var fallback = t("js.passkey.default_name");
+        var name = (window.prompt(t("js.passkey.name_prompt"), fallback) || fallback).slice(0, 100);
         return fetch("/webauthn/register/finish?name=" + encodeURIComponent(name), {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
@@ -106,57 +128,57 @@ window.DeclarativeAuthPasskeys = (function () {
         });
       })
       .then(function (resp) {
-        if (!resp.ok) throw new Error("could not save the new passkey");
-        setStatus(statusEl, "Passkey added.", false);
+        if (!resp.ok) throw userError("js.passkey.add_failed");
+        setStatus(statusEl, t("js.passkey.added"), false);
         if (onDone) onDone();
       })
       .catch(function (err) {
-        setStatus(statusEl, err.message || "Adding the passkey failed.", true);
+        if (err.name === "InvalidStateError") err = userError("js.passkey.already_added");
+        setStatus(statusEl, describe(err, "js.passkey.add_failed"), true);
       });
   }
 
-  function login(returnTo, statusEl) {
-    setStatus(statusEl, "Follow your browser's prompt to use a passkey…", false);
-    fetch("/webauthn/login/start", { method: "POST" })
+  function getAssertion() {
+    return startCeremony("/webauthn/login/start", { method: "POST" }, "js.passkey.login_failed").then(function (options) {
+      return navigator.credentials.get({ publicKey: decodeRequestOptions(options.publicKey) });
+    });
+  }
+
+  function finishLogin(credential, returnTo) {
+    return fetch("/webauthn/login/finish?return_to=" + encodeURIComponent(returnTo || "/"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(encodeCredential(credential)),
+    })
       .then(function (resp) {
-        if (!resp.ok) throw new Error("could not start passkey login");
-        return resp.json();
-      })
-      .then(function (options) {
-        return navigator.credentials.get({ publicKey: decodeRequestOptions(options.publicKey) });
-      })
-      .then(function (credential) {
-        return fetch("/webauthn/login/finish?return_to=" + encodeURIComponent(returnTo || "/"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(encodeCredential(credential)),
-        });
-      })
-      .then(function (resp) {
-        if (!resp.ok) throw new Error("Passkey login failed.");
+        if (!resp.ok) throw userError("js.passkey.login_failed");
         return resp.json();
       })
       .then(function (result) {
         window.location.href = result.redirect || "/";
-      })
-      .catch(function (err) {
-        setStatus(statusEl, err.message || "Passkey login failed.", true);
       });
   }
 
-  function initLoginButton(button, statusEl, returnTo) {
-    if (!button) return;
+  // opts: {container, button, status, returnTo}
+  function initLogin(opts) {
     if (!supported()) return;
-    button.hidden = false;
-    button.addEventListener("click", function () {
-      login(returnTo, statusEl);
+    opts.container.hidden = false;
+    opts.button.addEventListener("click", function () {
+      setStatus(opts.status, t("js.passkey.use_prompt"), false);
+      getAssertion()
+        .then(function (credential) {
+          return finishLogin(credential, opts.returnTo);
+        })
+        .catch(function (err) {
+          setStatus(opts.status, describe(err, "js.passkey.login_failed"), true);
+        });
     });
   }
 
   function initRegisterButton(button, statusEl, csrfToken) {
     if (!button) return;
     if (!supported()) {
-      setStatus(statusEl, "This browser does not support passkeys.", true);
+      setStatus(statusEl, t("js.passkey.unsupported"), true);
       return;
     }
     button.hidden = false;
@@ -167,5 +189,5 @@ window.DeclarativeAuthPasskeys = (function () {
     });
   }
 
-  return { initLoginButton: initLoginButton, initRegisterButton: initRegisterButton };
+  return { initLogin: initLogin, initRegisterButton: initRegisterButton };
 })();

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
 	"declarativeauth/internal/identity"
 	"declarativeauth/internal/mail"
@@ -74,7 +75,7 @@ func (h *Handlers) startMFAChallenge(w http.ResponseWriter, r *http.Request, sec
 			return err
 		}
 		target := h.Snapshot().Users[username]
-		if err := h.MFAMail.SendMFACode(target.Email, code); err != nil {
+		if err := h.MFAMail.SendMFACode(h.UI.LocaleFor(r), target.Email, code); err != nil {
 			if h.Logger != nil {
 				h.Logger.Error("failed to send MFA code email", "component", "web", "username", username, "error", err)
 			}
@@ -105,6 +106,7 @@ func clearMFAPendingCookie(w http.ResponseWriter) {
 // check, since that's where the "is MFA required for this user" decision
 // naturally lives; this struct only handles what comes after.
 type MFAHandlers struct {
+	UI             *appshell.UI
 	Snapshot       func() *identity.Snapshot
 	Settings       *store.UserMFASettingsStore
 	Challenges     *store.EmailChallengeStore
@@ -166,7 +168,7 @@ func (h *MFAHandlers) handleVerifySubmit(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if !ValidCSRF(r) {
-		render(w, mfaVerifyTmpl, mfaVerifyPageData{Title: "Verify your identity", Error: "Your session expired, please try again.", CSRFToken: IssueCSRFToken(w, r, secure)})
+		h.UI.Render(w, r, mfaVerifyTmpl, mfaVerifyPageData{Title: h.UI.T(r, "mfa.title"), Error: h.UI.T(r, "common.session_expired"), CSRFToken: IssueCSRFToken(w, r, secure)})
 		return
 	}
 
@@ -177,7 +179,7 @@ func (h *MFAHandlers) handleVerifySubmit(w http.ResponseWriter, r *http.Request,
 	ch, err := h.Challenges.Peek(ctx, cookie.Value)
 	if err != nil || ch.Stage != store.ChallengeStageVerify {
 		clearMFAPendingCookie(w)
-		render(w, errorTmpl, errorPageData{Title: "Expired", Message: "This verification code has expired or is no longer valid. Please log in again."})
+		h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "mfa.expired_title"), Message: h.UI.T(r, "mfa.expired")})
 		return
 	}
 
@@ -203,7 +205,7 @@ func (h *MFAHandlers) handleVerifySubmit(w http.ResponseWriter, r *http.Request,
 		if _, err := h.Challenges.Verify(ctx, cookie.Value, hashToken(code)); err != nil {
 			if errors.Is(err, store.ErrChallengeNotFound) {
 				clearMFAPendingCookie(w)
-				render(w, errorTmpl, errorPageData{Title: "Expired", Message: "This verification code has expired or is no longer valid. Please log in again."})
+				h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "mfa.expired_title"), Message: h.UI.T(r, "mfa.expired")})
 				return
 			}
 			// store.ErrInvalidCode: challenge is still live, let them retry.
@@ -212,7 +214,7 @@ func (h *MFAHandlers) handleVerifySubmit(w http.ResponseWriter, r *http.Request,
 					h.Logger.Error("audit write failed", "component", "web", "event_type", "oidc_login_mfa_failure", "error", err)
 				}
 			}
-			h.renderVerify(w, r, secure, cookie.Value, "Incorrect code, please try again.")
+			h.renderVerify(w, r, secure, cookie.Value, h.UI.T(r, "mfa.incorrect"))
 			return
 		}
 		method = "email"
@@ -299,8 +301,8 @@ func (h *MFAHandlers) renderVerify(w http.ResponseWriter, r *http.Request, secur
 			return
 		}
 	}
-	render(w, mfaVerifyTmpl, mfaVerifyPageData{
-		Title: "Verify your identity", CSRFToken: IssueCSRFToken(w, r, secure), Error: errMsg,
+	h.UI.Render(w, r, mfaVerifyTmpl, mfaVerifyPageData{
+		Title: h.UI.T(r, "mfa.title"), CSRFToken: IssueCSRFToken(w, r, secure), Error: errMsg,
 		HasTOTP: hasTOTP, EmailSent: ch.EmailSent,
 	})
 }
@@ -356,7 +358,7 @@ func (h *MFAHandlers) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		}
 		// Guessing at enrolment is bounded by the challenge's attempt budget.
 		_ = h.Challenges.RecordFailure(ctx, cookie.Value)
-		errMsg = "Incorrect code, please try again."
+		errMsg = h.UI.T(r, "mfa.incorrect")
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -370,7 +372,7 @@ func (h *MFAHandlers) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	renderTOTPSetup(w, r, h.TrustedProxies, h.Issuer, ch.Username, secret, "/login/mfa/enroll", errMsg, true)
+	renderTOTPSetup(w, r, h.UI, h.TrustedProxies, h.Issuer, ch.Username, secret, "/login/mfa/enroll", errMsg, true)
 }
 
 func (h *MFAHandlers) handleResend(w http.ResponseWriter, r *http.Request) {
@@ -417,7 +419,7 @@ func (h *MFAHandlers) handleResend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := h.Snapshot().Users[ch.Username]
-	if err := h.Mail.SendMFACode(target.Email, code); err != nil {
+	if err := h.Mail.SendMFACode(h.UI.LocaleFor(r), target.Email, code); err != nil {
 		if h.Logger != nil {
 			h.Logger.Error("failed to send MFA code email", "component", "web", "username", ch.Username, "error", err)
 		}

@@ -1,10 +1,109 @@
-// Package appshell embeds the single shared page shell (tab bar + card)
-// used by both the account page (internal/web) and every /admin page
-// (internal/admin), so there is exactly one file to edit for both instead
-// of two independently-maintained copies that inevitably drift apart.
+// Package appshell renders every HTML page: it owns the shared page shell,
+// the partials both layouts use (head, language picker), and the
+// per-request language they need.
 package appshell
 
-import "embed"
+import (
+	"embed"
+	"html/template"
+	"io/fs"
+	"net/http"
 
-//go:embed shell.html
+	"declarativeauth/internal/buildinfo"
+	"declarativeauth/internal/i18n"
+	"declarativeauth/internal/uiicons"
+)
+
+// FS holds the shared page shell (shell.html: tab bar + card), used by both
+// the account page (internal/web) and every /admin page (internal/admin).
+//
+//go:embed shell.html partials.html
 var FS embed.FS
+
+// LangCookieName remembers a language picked explicitly on a page.
+const LangCookieName = "da_lang"
+
+// Page is one parsed page, per language: template functions are bound at
+// parse time, so translating means one template tree per locale.
+type Page struct {
+	byLang map[string]*template.Template
+}
+
+// MustParse combines a file defining "layout" with one defining "content".
+func MustParse(layoutFS fs.FS, layoutPath string, pageFS fs.FS, pagePath string) *Page {
+	p := &Page{byLang: map[string]*template.Template{}}
+	for _, l := range i18n.All() {
+		tmpl := template.New("").Funcs(uiicons.FuncMap()).Funcs(template.FuncMap{
+			"version": func() string { return buildinfo.Version },
+			// Versioned so a new release's pages never run with the
+			// previous release's cached scripts or styles.
+			"static": func(name string) string { return "/static/" + name + "?v=" + buildinfo.Version },
+			"t":      l.T,
+			"n":      l.N,
+		})
+		template.Must(tmpl.ParseFS(FS, "partials.html"))
+		template.Must(tmpl.ParseFS(layoutFS, layoutPath))
+		p.byLang[l.Code] = template.Must(tmpl.ParseFS(pageFS, pagePath))
+	}
+	return p
+}
+
+// UI renders pages in the visitor's language.
+// Its zero value (or nil) is usable and means the defaults.
+type UI struct {
+	Locale *i18n.Locale // when neither the cookie nor the browser decides
+}
+
+// view is what layouts receive; content templates only get Page.
+type view struct {
+	Page       any
+	Locale     *i18n.Locale
+	Locales    []*i18n.Locale
+	JSMessages map[string]string
+	// ReturnTo is where the language picker leads back to; empty hides it.
+	ReturnTo string
+}
+
+// DefaultLocale is the language for text with no visitor to match, such as an
+// email an administrator triggers for someone else.
+func (u *UI) DefaultLocale() *i18n.Locale {
+	if u == nil || u.Locale == nil {
+		return i18n.Default()
+	}
+	return u.Locale
+}
+
+// LocaleFor picks the language for a request: an explicit earlier choice,
+// then the browser's preferences, then the configured default.
+func (u *UI) LocaleFor(r *http.Request) *i18n.Locale {
+	if c, err := r.Cookie(LangCookieName); err == nil {
+		if l, ok := i18n.Get(c.Value); ok {
+			return l
+		}
+	}
+	return i18n.Match(r.Header.Get("Accept-Language"), u.DefaultLocale())
+}
+
+// T translates key for the request's language.
+func (u *UI) T(r *http.Request, key string, args ...any) string {
+	return u.LocaleFor(r).T(key, args...)
+}
+
+// Render writes p with a 200 status, see RenderStatus.
+func (u *UI) Render(w http.ResponseWriter, r *http.Request, p *Page, data any) {
+	u.RenderStatus(w, r, http.StatusOK, p, data)
+}
+
+// RenderStatus writes p; data must have a Title, plus whatever its layout and
+// content templates read.
+func (u *UI) RenderStatus(w http.ResponseWriter, r *http.Request, status int, p *Page, data any) {
+	locale := u.LocaleFor(r)
+	v := view{Page: data, Locale: locale, Locales: i18n.All(), JSMessages: locale.JS()}
+	// The response to a form post can't be reloaded in another language.
+	if r.Method == http.MethodGet {
+		v.ReturnTo = r.URL.RequestURI()
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = p.byLang[locale.Code].ExecuteTemplate(w, "layout", v)
+}

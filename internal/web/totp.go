@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
 	"declarativeauth/internal/identity"
 	"declarativeauth/internal/store"
@@ -23,6 +24,7 @@ import (
 // The secret only becomes active on confirm, so abandoning setup, or
 // re-running it, never breaks an already-working authenticator.
 type TOTPHandlers struct {
+	UI             *appshell.UI
 	Store          *store.TOTPStore
 	Snapshot       func() *identity.Snapshot
 	Sessions       *SessionManager
@@ -80,7 +82,7 @@ func (h *TOTPHandlers) audit(ctx context.Context, r *http.Request, username, eve
 
 // renderTOTPSetup draws the QR/secret enrolment page, shared by the account
 // page flow and the forced enrolment during sign-in.
-func renderTOTPSetup(w http.ResponseWriter, r *http.Request, tp *auth.TrustedProxies, issuer, username string, secret []byte, action, errMsg string, required bool) {
+func renderTOTPSetup(w http.ResponseWriter, r *http.Request, ui *appshell.UI, tp *auth.TrustedProxies, issuer, username string, secret []byte, action, errMsg string, required bool) {
 	uri := totp.OTPAuthURI(issuer, username, secret)
 	png, err := qrcode.Encode(uri, qrcode.Medium, 224)
 	if err != nil {
@@ -88,8 +90,8 @@ func renderTOTPSetup(w http.ResponseWriter, r *http.Request, tp *auth.TrustedPro
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	render(w, totpSetupTmpl, totpSetupPageData{
-		Title:     "Set up your authenticator app",
+	ui.Render(w, r, totpSetupTmpl, totpSetupPageData{
+		Title:     ui.T(r, "totp.title"),
 		CSRFToken: IssueCSRFToken(w, r, tp.IsForwardedHTTPS(r)),
 		Error:     errMsg,
 		Secret:    totp.EncodeSecret(secret),
@@ -100,7 +102,7 @@ func renderTOTPSetup(w http.ResponseWriter, r *http.Request, tp *auth.TrustedPro
 }
 
 func (h *TOTPHandlers) renderSetup(w http.ResponseWriter, r *http.Request, username string, secret []byte, errMsg string) {
-	renderTOTPSetup(w, r, h.TrustedProxies, h.Issuer, username, secret, "/account/totp/confirm", errMsg, false)
+	renderTOTPSetup(w, r, h.UI, h.TrustedProxies, h.Issuer, username, secret, "/account/totp/confirm", errMsg, false)
 }
 
 func (h *TOTPHandlers) handleSetup(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +134,7 @@ func (h *TOTPHandlers) handleConfirm(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		h.renderSetup(w, r, username, secret, "Incorrect code, please try again.")
+		h.renderSetup(w, r, username, secret, h.UI.T(r, "mfa.incorrect"))
 		return
 	}
 	if err != nil {

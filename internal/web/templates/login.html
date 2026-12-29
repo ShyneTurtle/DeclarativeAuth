@@ -1,32 +1,34 @@
 {{define "content"}}
-{{if .Error}}<p class="error">{{icon "warning"}}{{.Error}}</p>{{end}}
-
-<button type="button" id="passkey-login" hidden>{{icon "key"}}Log in with a passkey</button>
-<p id="passkey-status" role="status"></p>
-<div class="divider" id="passkey-divider" hidden>or</div>
+{{if .Error}}<p class="error" role="alert">{{icon "warning"}}{{.Error}}</p>{{end}}
 
 <form method="post" action="/login">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="return_to" value="{{.ReturnTo}}">
-  <label>Username or email
+  <label>{{t "login.username"}}
     <input type="text" name="username" autocomplete="username" required autofocus value="{{.Username}}">
   </label>
-  <label>Password
+  <label>{{t "login.password"}}
     <input type="password" name="password" autocomplete="current-password" required>
   </label>
-  <p class="muted"><a href="/reset?return_to={{.ReturnTo}}">Forgot your password?</a></p>
-  <button type="submit" class="secondary">Log in</button>
+  <p class="field-link"><a href="/reset?return_to={{.ReturnTo}}">{{t "login.forgot"}}</a></p>
+  <button type="submit">{{t "login.submit"}}</button>
 </form>
 
-<script src="/static/webauthn.js"></script>
+{{if .PasskeysEnabled}}
+<div id="passkey-alternative" hidden>
+  <div class="divider">{{t "common.or"}}</div>
+  <button type="button" id="passkey-login" class="secondary wide">{{icon "key"}}{{t "login.passkey"}}</button>
+</div>
+<p id="passkey-status" role="status"></p>
+
+<script src="{{static "webauthn.js"}}"></script>
 <script>
-  DeclarativeAuthPasskeys.initLoginButton(
-    document.getElementById('passkey-login'),
-    document.getElementById('passkey-status'),
-    {{.ReturnTo}}
-  );
-  if (!document.getElementById('passkey-login').hidden) {
-    document.getElementById('passkey-divider').hidden = false;
-  }
+  DeclarativeAuthPasskeys.initLogin({
+    container: document.getElementById('passkey-alternative'),
+    button: document.getElementById('passkey-login'),
+    status: document.getElementById('passkey-status'),
+    returnTo: {{.ReturnTo}}
+  });
 </script>
+{{end}}
 {{end}}

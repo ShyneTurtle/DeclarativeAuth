@@ -5,11 +5,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"declarativeauth/internal/appshell"
 )
 
 func TestTOTPSetupPageRenders(t *testing.T) {
 	w := httptest.NewRecorder()
-	render(w, totpSetupTmpl, totpSetupPageData{
+	new(appshell.UI).Render(w, httptest.NewRequest("GET", "/", nil), totpSetupTmpl, totpSetupPageData{
 		Title:     "Set up your authenticator app",
 		CSRFToken: "tok",
 		Secret:    "ABCDEF",
@@ -27,7 +29,7 @@ func TestTOTPSetupPageRenders(t *testing.T) {
 
 func TestTOTPSetupPage_ForcedEnrolmentHasNoWayOut(t *testing.T) {
 	w := httptest.NewRecorder()
-	render(w, totpSetupTmpl, totpSetupPageData{
+	new(appshell.UI).Render(w, httptest.NewRequest("GET", "/", nil), totpSetupTmpl, totpSetupPageData{
 		Title: "Set up", CSRFToken: "tok", Secret: "ABCDEF", QR: template.URL("data:image/png;base64,AAAA"),
 		Action: "/login/mfa/enroll", Required: true,
 	})
@@ -53,7 +55,7 @@ func TestMFAVerifyPage(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			render(w, mfaVerifyTmpl, mfaVerifyPageData{Title: "Verify", CSRFToken: "tok", HasTOTP: c.hasTOTP, EmailSent: c.emailSent})
+			new(appshell.UI).Render(w, httptest.NewRequest("GET", "/", nil), mfaVerifyTmpl, mfaVerifyPageData{Title: "Verify", CSRFToken: "tok", HasTOTP: c.hasTOTP, EmailSent: c.emailSent})
 			body := w.Body.String()
 			if !strings.Contains(body, c.want) {
 				t.Errorf("missing %q:\n%s", c.want, body)
@@ -80,7 +82,7 @@ func TestHomePageTOTPSection(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			render(w, homeTmpl, homePageData{
+			new(appshell.UI).Render(w, httptest.NewRequest("GET", "/", nil), homeTmpl, homePageData{
 				Title: "My account", Active: "account", CSRFToken: "tok",
 				TOTPEnabled: c.enabled, TOTPEnrolled: c.enrolled, MFARequired: c.required,
 			})

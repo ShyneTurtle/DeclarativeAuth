@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"declarativeauth/internal/admin"
+	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
 	"declarativeauth/internal/config"
+	"declarativeauth/internal/i18n"
 	"declarativeauth/internal/ldapserver"
 	"declarativeauth/internal/mail"
 	"declarativeauth/internal/metrics"
@@ -36,6 +38,15 @@ import (
 // this seam.
 func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotHolder, pool *pgxpool.Pool, logger *slog.Logger, reg *metrics.Registry) error {
 	warnInsecureConfig(cfg, logger)
+
+	ui := &appshell.UI{}
+	if cfg.DefaultLanguage != "" {
+		locale, ok := i18n.Get(cfg.DefaultLanguage)
+		if !ok {
+			return fmt.Errorf("%s: no translation for %q", config.EnvDefaultLanguage, cfg.DefaultLanguage)
+		}
+		ui.Locale = locale
+	}
 
 	trustedCIDRs := append([]string{}, cfg.Network.TrustedProxies...)
 	if cfg.Network.TrustsDefaultGateway() {
@@ -116,7 +127,8 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 	hasher := &auth.Hasher{Params: auth.DefaultArgon2Params}
 
 	mailClient := &mail.Client{Config: mail.Config{
-		Host: cfg.SMTP.Host, Port: cfg.SMTP.Port,
+		AppName: "DeclarativeAuth",
+		Host:    cfg.SMTP.Host, Port: cfg.SMTP.Port,
 		Username: cfg.SMTP.Username, Password: cfg.SMTP.Password, From: cfg.SMTP.From,
 		HeloDomain:  cfg.SMTP.HeloDomain,
 		ImplicitTLS: cfg.SMTP.ImplicitTLS, Timeout: cfg.SMTP.Timeout.Std(),
@@ -228,6 +240,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		})
 		mfaChallenges := &store.EmailChallengeStore{Pool: pool}
 		webHandlers := &web.Handlers{
+			UI:                  ui,
 			Authenticator:       authenticator,
 			Sessions:            sessions,
 			TrustedProxies:      trustedProxies,
@@ -255,6 +268,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 
 		webMux := webHandlers.NewMux()
 		resetHandlers := &web.ResetHandlers{
+			UI:       ui,
 			Tokens:   &store.ResetTokenStore{Pool: pool},
 			Creds:    &store.CredentialStore{Pool: pool},
 			Snapshot: holder.Get,
@@ -273,6 +287,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		resetHandlers.RegisterRoutes(webMux, trustedProxies, sessions.CurrentUser, cfg.AdminUI.AdminGroup)
 
 		mfaHandlers := &web.MFAHandlers{
+			UI:             ui,
 			Snapshot:       holder.Get,
 			Settings:       mfaSettings,
 			Challenges:     mfaChallenges,
@@ -289,6 +304,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 
 		if totpStore != nil {
 			(&web.TOTPHandlers{
+				UI:             ui,
 				Store:          totpStore,
 				Snapshot:       holder.Get,
 				Sessions:       sessions,
@@ -339,6 +355,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 
 		if cfg.AdminUI.Enabled {
 			adminHandlers := &admin.Handlers{
+				UI:                  ui,
 				Snapshot:            holder.Get,
 				CurrentUser:         sessions.CurrentUser,
 				AdminGroup:          cfg.AdminUI.AdminGroup,

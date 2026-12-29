@@ -8,19 +8,19 @@
 {{end}}
 
 {{if not .FilePath}}
-<p class="muted">No declarative config files found under the identity directory.</p>
+<p class="muted">{{t "config.empty"}}</p>
 {{else}}
-<p class="muted">Changes are validated live and only written to disk on Save.</p>
+<p class="muted">{{t "config.intro"}}</p>
 <form method="post" action="/admin/config/save/{{.FilePath}}" id="editor-form">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <textarea name="content" id="content">{{.Content}}</textarea>
+  <textarea name="content" id="content" aria-label="{{.FilePath}}" spellcheck="false">{{.Content}}</textarea>
   <p id="validation-status"></p>
   <div class="button-row">
-    <button type="submit">{{icon "save"}}Save</button>
-    <a href="/admin/config/download/{{.FilePath}}" class="btn secondary">{{icon "download"}}Download</a>
+    <button type="submit">{{icon "save"}}{{t "config.save"}}</button>
+    <a href="/admin/config/download/{{.FilePath}}" class="btn secondary">{{icon "download"}}{{t "config.download"}}</a>
   </div>
   {{if .Error}}<p class="error">{{icon "warning"}}{{.Error}}</p>{{end}}
-  {{if .Success}}<p class="success">{{icon "check"}}Saved.</p>{{end}}
+  {{if .Success}}<p class="success">{{icon "check"}}{{t "config.saved"}}</p>{{end}}
 </form>
 <script>
   // Minimal live-validation: debounced POST to /admin/config/validate as
@@ -40,7 +40,7 @@
               + '&csrf_token=' + encodeURIComponent({{.CSRFTokenJS}})
       });
       const data = await resp.json();
-      status.textContent = data.valid ? 'Valid.' : ('Invalid: ' + data.error);
+      status.textContent = data.valid ? {{t "config.valid"}} : ({{t "config.invalid"}} + ' ' + data.error);
       status.className = data.valid ? 'success' : 'error';
     }, 400);
   });

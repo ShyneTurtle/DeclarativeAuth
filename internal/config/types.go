@@ -144,9 +144,12 @@ type ServerConfig struct {
 	AdminUI        AdminUIConfig
 	TLS            TLSConfig
 	PasswordPolicy PasswordPolicyConfig
-	WebAuthn       WebAuthnConfig
-	TOTP           TOTPConfig
-	Verify         VerifyConfig
+	// DefaultLanguage is the UI language (e.g. "fr") for visitors whose
+	// browser asks for none that is available. Empty means English.
+	DefaultLanguage string
+	WebAuthn        WebAuthnConfig
+	TOTP            TOTPConfig
+	Verify          VerifyConfig
 }
 
 // VerifyConfig configures the credential-verification API: an HTTPS endpoint

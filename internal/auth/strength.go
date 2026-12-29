@@ -15,7 +15,23 @@ type PasswordPolicy struct {
 	MinStrength int // Minimum Strength() score required, 0-4. 0 falls back to 2 ("fair").
 }
 
-// Validate returns a human-readable error describing why password doesn't
+// PolicyError is why a password was rejected, with the details a caller needs to
+// explain it in its own words. Strength scores are those of Strength().
+type PolicyError struct {
+	TooShort    bool // otherwise: too weak
+	MinLength   int
+	Strength    int
+	MinStrength int
+}
+
+func (e *PolicyError) Error() string {
+	if e.TooShort {
+		return fmt.Sprintf("password must be at least %d characters", e.MinLength)
+	}
+	return fmt.Sprintf("password is too weak (%s) -- %s or stronger is required", StrengthLabel(e.Strength), StrengthLabel(e.MinStrength))
+}
+
+// Validate returns a *PolicyError describing why password doesn't
 // meet the policy, or nil if it does.
 func (p PasswordPolicy) Validate(password string) error {
 	minLength := p.MinLength
@@ -23,14 +39,14 @@ func (p PasswordPolicy) Validate(password string) error {
 		minLength = 8
 	}
 	if len(password) < minLength {
-		return fmt.Errorf("password must be at least %d characters", minLength)
+		return &PolicyError{TooShort: true, MinLength: minLength}
 	}
 	minStrength := p.MinStrength
 	if minStrength == 0 {
 		minStrength = 2
 	}
 	if score := Strength(password); score < minStrength {
-		return fmt.Errorf("password is too weak (%s) -- %s or stronger is required", StrengthLabel(score), StrengthLabel(minStrength))
+		return &PolicyError{Strength: score, MinStrength: minStrength}
 	}
 	return nil
 }

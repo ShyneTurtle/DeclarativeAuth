@@ -2,12 +2,14 @@ package web
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
+	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
 	"declarativeauth/internal/identity"
 	"declarativeauth/internal/mail"
@@ -22,6 +24,7 @@ import (
 type ResetHandlers struct {
 	Tokens   *store.ResetTokenStore
 	Creds    *store.CredentialStore
+	UI       *appshell.UI
 	Snapshot func() *identity.Snapshot
 	Mail     *mail.Client
 	Hasher   *auth.Hasher
@@ -102,7 +105,7 @@ func (h *ResetHandlers) handleSendSetupLink(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	link := h.BaseURL + "/reset/confirm?token=" + raw
-	if err := h.Mail.SendReset(target.Email, link, humanDuration(h.ttl())); err != nil {
+	if err := h.Mail.SendReset(h.UI.DefaultLocale(), target.Email, link, h.ttl()); err != nil {
 		if h.Logger != nil {
 			h.Logger.Error("failed to send password setup email", "component", "web", "username", username, "error", err)
 		}
@@ -130,7 +133,7 @@ func (h *ResetHandlers) handleReset(w http.ResponseWriter, r *http.Request, tp *
 	case http.MethodGet:
 		returnTo := sanitizeReturnTo(r.URL.Query().Get("return_to"))
 		token := IssueCSRFToken(w, r, secure)
-		render(w, resetRequestTmpl, map[string]any{"Title": "Reset password", "CSRFToken": token, "ReturnTo": returnTo})
+		h.UI.Render(w, r, resetRequestTmpl, map[string]any{"Title": h.UI.T(r, "reset.request_title"), "CSRFToken": token, "ReturnTo": returnTo})
 	case http.MethodPost:
 		h.handleResetSubmit(w, r, secure, tp)
 	default:
@@ -141,7 +144,7 @@ func (h *ResetHandlers) handleReset(w http.ResponseWriter, r *http.Request, tp *
 func (h *ResetHandlers) handleResetSubmit(w http.ResponseWriter, r *http.Request, secure bool, tp *auth.TrustedProxies) {
 	returnTo := sanitizeReturnTo(r.FormValue("return_to"))
 	if !ValidCSRF(r) {
-		render(w, resetRequestTmpl, map[string]any{"Title": "Reset password", "Error": "Your session expired, please try again.", "CSRFToken": IssueCSRFToken(w, r, secure), "ReturnTo": returnTo})
+		h.UI.Render(w, r, resetRequestTmpl, map[string]any{"Title": h.UI.T(r, "reset.request_title"), "Error": h.UI.T(r, "common.session_expired"), "CSRFToken": IssueCSRFToken(w, r, secure), "ReturnTo": returnTo})
 		return
 	}
 	// Accepts either a username or an email, resolved the same way login
@@ -193,7 +196,7 @@ func (h *ResetHandlers) handleResetSubmit(w http.ResponseWriter, r *http.Request
 			// The response to the caller never reflects send failure here
 			// (always the same page, to avoid user enumeration -- see
 			// below), so this is the only place such a failure surfaces.
-			if err := h.Mail.SendReset(target.Email, link, humanDuration(h.ttl())); err != nil && h.Logger != nil {
+			if err := h.Mail.SendReset(h.UI.LocaleFor(r), target.Email, link, h.ttl()); err != nil && h.Logger != nil {
 				h.Logger.Error("failed to send password reset email", "component", "web", "username", username, "error", err)
 			}
 			if h.Audit != nil {
@@ -205,7 +208,7 @@ func (h *ResetHandlers) handleResetSubmit(w http.ResponseWriter, r *http.Request
 	}
 	// Always the same response, regardless of whether the identifier
 	// matched, to avoid user enumeration.
-	render(w, resetSentTmpl, map[string]any{"Title": "Check your email", "ExpiresIn": humanDuration(h.ttl()), "ReturnTo": returnTo})
+	h.UI.Render(w, r, resetSentTmpl, map[string]any{"Title": h.UI.T(r, "reset.sent_title"), "ExpiresIn": h.UI.LocaleFor(r).Duration(h.ttl()), "ReturnTo": returnTo})
 }
 
 func (h *ResetHandlers) handleResetConfirm(w http.ResponseWriter, r *http.Request, tp *auth.TrustedProxies) {
@@ -218,7 +221,7 @@ func (h *ResetHandlers) handleResetConfirm(w http.ResponseWriter, r *http.Reques
 			username, ok = h.Tokens.Peek(r.Context(), hashToken(token))
 		}
 		if !ok {
-			render(w, errorTmpl, errorPageData{Title: "Invalid link", Message: "This link is invalid or has expired."})
+			h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.invalid_title"), Message: h.UI.T(r, "reset.invalid")})
 			return
 		}
 		// The account can have become declaratively managed (see
@@ -226,12 +229,12 @@ func (h *ResetHandlers) handleResetConfirm(w http.ResponseWriter, r *http.Reques
 		// checked here too, not just on submit, so the user finds out
 		// immediately instead of after filling in the form.
 		if h.Snapshot().Users[username].PasswordHash != "" {
-			render(w, errorTmpl, errorPageData{Title: "Password managed by your administrator", Message: "Your password is managed by your administrator."})
+			h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.managed_title"), Message: h.UI.T(r, "reset.managed")})
 			return
 		}
 		returnTo := sanitizeReturnTo(r.URL.Query().Get("return_to"))
 		csrf := IssueCSRFToken(w, r, secure)
-		render(w, resetConfirmTmpl, h.confirmPageData(token, returnTo, csrf, ""))
+		h.UI.Render(w, r, resetConfirmTmpl, h.confirmPageData(r, token, returnTo, csrf, ""))
 	case http.MethodPost:
 		h.handleResetConfirmSubmit(w, r, secure, tp)
 	default:
@@ -254,10 +257,10 @@ func (h *ResetHandlers) policy() auth.PasswordPolicy {
 	return p
 }
 
-func (h *ResetHandlers) confirmPageData(token, returnTo, csrf, errMsg string) map[string]any {
+func (h *ResetHandlers) confirmPageData(r *http.Request, token, returnTo, csrf, errMsg string) map[string]any {
 	p := h.policy()
 	data := map[string]any{
-		"Title":       "Set your password",
+		"Title":       h.UI.T(r, "reset.confirm_title"),
 		"Token":       token,
 		"ReturnTo":    returnTo,
 		"CSRFToken":   csrf,
@@ -274,19 +277,19 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 	token := r.FormValue("token")
 	returnTo := sanitizeReturnTo(r.FormValue("return_to"))
 	if !ValidCSRF(r) {
-		render(w, errorTmpl, errorPageData{Title: "Invalid link", Message: "Your session expired, please request a new link."})
+		h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.invalid_title"), Message: h.UI.T(r, "reset.session_expired")})
 		return
 	}
 	password := r.FormValue("password")
 	confirm := r.FormValue("password_confirm")
 	if password != confirm {
 		csrf := IssueCSRFToken(w, r, secure)
-		render(w, resetConfirmTmpl, h.confirmPageData(token, returnTo, csrf, "Passwords do not match."))
+		h.UI.Render(w, r, resetConfirmTmpl, h.confirmPageData(r, token, returnTo, csrf, h.UI.T(r, "reset.mismatch")))
 		return
 	}
 	if err := h.policy().Validate(password); err != nil {
 		csrf := IssueCSRFToken(w, r, secure)
-		render(w, resetConfirmTmpl, h.confirmPageData(token, returnTo, csrf, capitalize(err.Error())+"."))
+		h.UI.Render(w, r, resetConfirmTmpl, h.confirmPageData(r, token, returnTo, csrf, h.policyMessage(r, err)))
 		return
 	}
 
@@ -295,7 +298,7 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 
 	result, err := h.Tokens.Consume(ctx, hashToken(token))
 	if err != nil {
-		render(w, errorTmpl, errorPageData{Title: "Invalid link", Message: "This link is invalid, expired, or has already been used."})
+		h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.invalid_title"), Message: h.UI.T(r, "reset.used")})
 		return
 	}
 	// The identity snapshot can change between the GET check above and this
@@ -303,7 +306,7 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 	// the form was open) -- re-check here too rather than trusting the GET
 	// check alone.
 	if h.Snapshot().Users[result.Username].PasswordHash != "" {
-		render(w, errorTmpl, errorPageData{Title: "Password managed by your administrator", Message: "Your password is managed by your administrator."})
+		h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.managed_title"), Message: h.UI.T(r, "reset.managed")})
 		return
 	}
 
@@ -339,18 +342,15 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, "/login?return_to="+url.QueryEscape(returnTo), http.StatusSeeOther)
 }
 
-func humanDuration(d time.Duration) string {
-	if d >= time.Hour {
-		return d.Round(time.Minute).String()
+// policyMessage explains a rejected password in the visitor's language.
+func (h *ResetHandlers) policyMessage(r *http.Request, err error) string {
+	var pe *auth.PolicyError
+	if !errors.As(err, &pe) {
+		return err.Error()
 	}
-	return d.Round(time.Second).String()
-}
-
-// capitalize upper-cases the first rune of an idiomatic (lowercase) Go
-// error string, for display in a UI sentence.
-func capitalize(s string) string {
-	if s == "" {
-		return s
+	if pe.TooShort {
+		return h.UI.T(r, "reset.too_short", pe.MinLength)
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	label := func(score int) string { return h.UI.T(r, fmt.Sprintf("js.strength.%d", score)) }
+	return h.UI.T(r, "reset.too_weak", label(pe.Strength), label(pe.MinStrength))
 }

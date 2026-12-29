@@ -4,23 +4,17 @@
      one "layout" template from internal/appshell/shell.html; see
      mustParseShell in templates.go. */}}
 {{define "layout"}}<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}} - DeclarativeAuth</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
+<html lang="{{.Locale.Code}}">
+<head>{{template "head" .}}</head>
 <body class="web-page" data-version="{{version}}">
+  {{template "brand" .}}
   <main class="card">
-    <div class="page-title">
-      <h1>{{.Title}}</h1>
-      {{block "title-actions" .}}{{end}}
-    </div>
-    {{template "content" .}}
+    <h1>{{.Page.Title}}</h1>
+    {{template "content" .Page}}
   </main>
-  <script src="/static/secure-guard.js"></script>
-  <script src="/static/boot.js"></script>
+  {{template "languages" .}}
+  <script src="{{static "secure-guard.js"}}"></script>
+  <script src="{{static "boot.js"}}"></script>
 </body>
 </html>
 {{end}}

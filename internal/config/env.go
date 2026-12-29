@@ -157,6 +157,8 @@ const (
 	// EnvWebAuthnRPDisplayName is the human-readable Relying Party name
 	// shown by the browser/OS passkey UI during registration.
 	EnvWebAuthnRPDisplayName = "DECLARATIVEAUTH_WEBAUTHN_RP_DISPLAY_NAME"
+
+	EnvDefaultLanguage = "DECLARATIVEAUTH_DEFAULT_LANGUAGE"
 )
 
 // LoadServerConfigFromEnv builds the server's runtime configuration purely
@@ -229,6 +231,7 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 			KeyFile:    os.Getenv(EnvTLSKeyFile),
 			MinVersion: getenv(EnvTLSMinVersion, "1.2"),
 		},
+		DefaultLanguage: os.Getenv(EnvDefaultLanguage),
 	}
 
 	var err error

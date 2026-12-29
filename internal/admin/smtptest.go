@@ -25,23 +25,23 @@ type adminHomeData struct {
 func (h *Handlers) handleAdmin(w http.ResponseWriter, r *http.Request, username string) {
 	secure := h.TrustedProxies.IsForwardedHTTPS(r)
 	data := adminHomeData{
-		pageData:      newPageData("Admin", "admin", h.ConfigEditorEnabled),
-		graphViewData: computeGraphData(h.Snapshot()),
+		pageData:      newPageData(h.UI.T(r, "admin.title"), "admin", h.ConfigEditorEnabled),
+		graphViewData: computeGraphData(h.Snapshot(), h.UI.LocaleFor(r)),
 	}
 
 	switch r.Method {
 	case http.MethodGet:
 		data.CSRFToken = web.IssueCSRFToken(w, r, secure)
-		render(w, adminHomeTmpl, data)
+		h.UI.Render(w, r, adminHomeTmpl, data)
 	case http.MethodPost:
 		data.CSRFToken = web.IssueCSRFToken(w, r, secure)
 		if !web.ValidCSRF(r) {
-			data.Error = "Your session expired, please try again."
-			render(w, adminHomeTmpl, data)
+			data.Error = h.UI.T(r, "common.session_expired")
+			h.UI.Render(w, r, adminHomeTmpl, data)
 			return
 		}
 		to := r.FormValue("to")
-		err := h.Mail.SendTest(to)
+		err := h.Mail.SendTest(h.UI.LocaleFor(r), to)
 		success := err == nil
 		if h.OnSMTPTest != nil {
 			h.OnSMTPTest(success)
@@ -50,11 +50,11 @@ func (h *Handlers) handleAdmin(w http.ResponseWriter, r *http.Request, username 
 			if h.Logger != nil {
 				h.Logger.Error("SMTP test send failed", "component", "admin", "to", to, "error", err)
 			}
-			data.Error = "Failed to send: " + err.Error()
+			data.Error = h.UI.T(r, "admin.send_failed", err)
 		} else {
-			data.Result = "Test email sent to " + to + "."
+			data.Result = h.UI.T(r, "admin.send_ok", to)
 		}
-		render(w, adminHomeTmpl, data)
+		h.UI.Render(w, r, adminHomeTmpl, data)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}

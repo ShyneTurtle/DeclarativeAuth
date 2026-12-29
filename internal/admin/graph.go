@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 
+	"declarativeauth/internal/i18n"
 	"declarativeauth/internal/identity"
 )
 
@@ -25,7 +26,7 @@ type graphViewData struct {
 	DetailsJSON template.JS
 }
 
-func computeGraphData(snap *identity.Snapshot) graphViewData {
+func computeGraphData(snap *identity.Snapshot, l *i18n.Locale) graphViewData {
 	edgeCount := 0
 	for _, g := range snap.Groups {
 		edgeCount += len(g.MemberOfGroups)
@@ -38,7 +39,7 @@ func computeGraphData(snap *identity.Snapshot) graphViewData {
 	return graphViewData{
 		GroupCount:  len(snap.Groups),
 		EdgeCount:   edgeCount,
-		SVG:         template.HTML(renderGroupGraphSVG(snap.Groups, memberCounts)),
+		SVG:         template.HTML(renderGroupGraphSVG(snap.Groups, memberCounts, l)),
 		DetailsJSON: template.JS(detailsJSON),
 	}
 }
@@ -75,7 +76,7 @@ type graphNode struct {
 // order. Edges are still routed to curve around anything in the way (see
 // routeEdges) and drawn *after* every node, so an arrow is never hidden
 // behind a card it merely passes close to.
-func renderGroupGraphSVG(groups map[string]identity.Group, memberCounts map[string]int) string {
+func renderGroupGraphSVG(groups map[string]identity.Group, memberCounts map[string]int, l *i18n.Locale) string {
 	names := make([]string, 0, len(groups))
 	for n := range groups {
 		names = append(names, n)
@@ -164,12 +165,8 @@ func renderGroupGraphSVG(groups map[string]identity.Group, memberCounts map[stri
 		svg.printf(`<rect class="%s" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="8"/>`, nodeClass, node.x, node.y, node.w, node.h)
 		svg.printf(`<text class="group-label" x="%.1f" y="%.1f" text-anchor="middle">%s</text>`,
 			cx, node.y+node.h/2-2, template.HTMLEscapeString(n))
-		member := "members"
-		if node.memberCount == 1 {
-			member = "member"
-		}
-		svg.printf(`<text class="group-count" x="%.1f" y="%.1f" text-anchor="middle">%d %s</text>`,
-			cx, node.y+node.h/2+16, node.memberCount, member)
+		svg.printf(`<text class="group-count" x="%.1f" y="%.1f" text-anchor="middle">%s</text>`,
+			cx, node.y+node.h/2+16, template.HTMLEscapeString(l.N("admin.graph_members", node.memberCount)))
 		svg.WriteString(`</g>`)
 	}
 

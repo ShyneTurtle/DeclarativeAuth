@@ -1,12 +1,12 @@
 {{define "content"}}
-{{if .Error}}<p class="error">{{icon "warning"}}{{.Error}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{icon "warning"}}{{.Error}}</p>{{end}}
 <form method="post" action="/reset">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="return_to" value="{{.ReturnTo}}">
-  <label>Username or email
+  <label>{{t "login.username"}}
     <input type="text" name="email" autocomplete="username" required autofocus>
   </label>
-  <button type="submit">Send reset link</button>
-  <p><a href="/login?return_to={{.ReturnTo}}">Back to login</a></p>
+  <button type="submit">{{t "reset.send"}}</button>
 </form>
+<p class="card-links"><a href="/login?return_to={{.ReturnTo}}">{{t "common.back_to_login"}}</a></p>
 {{end}}

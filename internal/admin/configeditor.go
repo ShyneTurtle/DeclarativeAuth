@@ -141,11 +141,11 @@ func (h *Handlers) handleConfigEdit(w http.ResponseWriter, r *http.Request, user
 func (h *Handlers) renderEditor(w http.ResponseWriter, r *http.Request, relPath string, files []config.IdentityFile, content, errMsg string, success bool) {
 	secure := h.TrustedProxies.IsForwardedHTTPS(r)
 	csrf := web.IssueCSRFToken(w, r, secure)
-	title := "Config editor"
+	title := h.UI.T(r, "config.title")
 	if relPath != "" {
-		title = "Config editor: " + relPath
+		title = h.UI.T(r, "config.title_file", relPath)
 	}
-	render(w, configEditorTmpl, configEditorData{
+	h.UI.Render(w, r, configEditorTmpl, configEditorData{
 		pageData:    newPageData(title, "config", h.ConfigEditorEnabled),
 		Files:       files,
 		FilePath:    relPath,
@@ -199,23 +199,23 @@ func (h *Handlers) handleConfigSave(w http.ResponseWriter, r *http.Request, user
 	}
 
 	if !web.ValidCSRF(r) {
-		h.renderEditor(w, r, relPath, files, content, "Your session expired, please try again.", false)
+		h.renderEditor(w, r, relPath, files, content, h.UI.T(r, "common.session_expired"), false)
 		return
 	}
 	if err := h.validateEdit(relPath, content); err != nil {
-		h.renderEditor(w, r, relPath, files, content, "Not saved -- validation failed: "+err.Error(), false)
+		h.renderEditor(w, r, relPath, files, content, h.UI.T(r, "config.not_saved", err), false)
 		return
 	}
 	target, err := config.ResolveIdentityFile(h.IdentityPath, relPath)
 	if err != nil {
-		h.renderEditor(w, r, relPath, files, content, "Invalid file path: "+err.Error(), false)
+		h.renderEditor(w, r, relPath, files, content, h.UI.T(r, "config.bad_path", err), false)
 		return
 	}
 	// Write directly to the mounted identity file; the existing
 	// fsnotify-based hot-reload watcher picks this up as a normal file
 	// write, same as any external ConfigMap update.
 	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
-		h.renderEditor(w, r, relPath, files, content, "Failed to write file: "+err.Error(), false)
+		h.renderEditor(w, r, relPath, files, content, h.UI.T(r, "config.write_failed", err), false)
 		return
 	}
 	h.renderEditor(w, r, relPath, files, content, "", true)

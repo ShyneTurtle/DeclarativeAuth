@@ -1,21 +1,20 @@
 {{define "content"}}
-{{if .Error}}<p class="error">{{icon "warning"}}{{.Error}}</p>{{end}}
-{{if and .HasTOTP (not .EmailSent)}}
-<p class="muted">Enter the 6-digit code shown by your authenticator app to finish logging in.</p>
-{{else if .HasTOTP}}
-<p class="muted">We've emailed you a 6-digit code. Enter it below, or use the code from your authenticator app.</p>
-{{else}}
-<p class="muted">We've emailed you a 6-digit verification code. Enter it below to finish logging in.</p>
-{{end}}
+{{if .Error}}<p class="error" role="alert">{{icon "warning"}}{{.Error}}</p>{{end}}
+<p class="muted">
+{{- if and .HasTOTP (not .EmailSent)}}{{t "mfa.intro_app"}}
+{{- else if .HasTOTP}}{{t "mfa.intro_both"}}
+{{- else}}{{t "mfa.intro_email"}}{{end -}}
+</p>
 <form method="post" action="/login/mfa">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <label>Verification code
-    <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required autofocus>
+  <label>{{t "mfa.code"}}
+    <input type="text" name="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required autofocus>
   </label>
-  <button type="submit">Verify</button>
+  <button type="submit">{{t "mfa.verify"}}</button>
 </form>
 <form method="post" action="/login/mfa/resend">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <button type="submit" {{if .HasTOTP}}class="secondary"{{end}}>{{if .EmailSent}}Resend code{{else}}Email me a code instead{{end}}</button>
+  <button type="submit" class="secondary">{{if .EmailSent}}{{t "mfa.resend"}}{{else}}{{t "mfa.email_instead"}}{{end}}</button>
 </form>
+<p class="card-links"><a href="/login">{{t "common.back_to_login"}}</a></p>
 {{end}}
