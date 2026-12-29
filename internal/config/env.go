@@ -158,6 +158,14 @@ const (
 	// shown by the browser/OS passkey UI during registration.
 	EnvWebAuthnRPDisplayName = "DECLARATIVEAUTH_WEBAUTHN_RP_DISPLAY_NAME"
 
+	// EnvBrandingName replaces "DeclarativeAuth" on pages and in emails, and is
+	// the default for EnvTOTPIssuer and EnvWebAuthnRPDisplayName. The image
+	// variables are file paths, see BrandingConfig.
+	EnvBrandingName         = "DECLARATIVEAUTH_BRANDING_NAME"
+	EnvBrandingLogoFile     = "DECLARATIVEAUTH_BRANDING_LOGO_FILE"
+	EnvBrandingLogoDarkFile = "DECLARATIVEAUTH_BRANDING_LOGO_DARK_FILE"
+	EnvBrandingFaviconFile  = "DECLARATIVEAUTH_BRANDING_FAVICON_FILE"
+
 	EnvDefaultLanguage = "DECLARATIVEAUTH_DEFAULT_LANGUAGE"
 )
 
@@ -231,6 +239,12 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 			KeyFile:    os.Getenv(EnvTLSKeyFile),
 			MinVersion: getenv(EnvTLSMinVersion, "1.2"),
 		},
+		Branding: BrandingConfig{
+			Name:         getenv(EnvBrandingName, "DeclarativeAuth"),
+			LogoFile:     os.Getenv(EnvBrandingLogoFile),
+			LogoDarkFile: os.Getenv(EnvBrandingLogoDarkFile),
+			FaviconFile:  os.Getenv(EnvBrandingFaviconFile),
+		},
 		DefaultLanguage: os.Getenv(EnvDefaultLanguage),
 	}
 
@@ -247,7 +261,7 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.LDAP.RequireTLS, err = getenvBool(EnvLDAPRequireTLS, true); err != nil {
 		return nil, err
 	}
-	cfg.TOTP.Issuer = getenv(EnvTOTPIssuer, "DeclarativeAuth")
+	cfg.TOTP.Issuer = getenv(EnvTOTPIssuer, cfg.Branding.Name)
 	if k := os.Getenv(EnvTOTPEncryptionKey); k != "" {
 		if cfg.TOTP.EncryptionKey, err = totp.ParseKey(k); err != nil {
 			return nil, fmt.Errorf("%s: %w", EnvTOTPEncryptionKey, err)
@@ -343,7 +357,7 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.WebAuthn.Enabled, err = getenvBool(EnvWebAuthnEnabled, true); err != nil {
 		return nil, err
 	}
-	cfg.WebAuthn.RPDisplayName = getenv(EnvWebAuthnRPDisplayName, "DeclarativeAuth")
+	cfg.WebAuthn.RPDisplayName = getenv(EnvWebAuthnRPDisplayName, cfg.Branding.Name)
 	cfg.WebAuthn.RPID = os.Getenv(EnvWebAuthnRPID)
 	cfg.WebAuthn.RPOrigins = getenvCSV(EnvWebAuthnRPOrigins)
 	if cfg.WebAuthn.RPID == "" || len(cfg.WebAuthn.RPOrigins) == 0 {

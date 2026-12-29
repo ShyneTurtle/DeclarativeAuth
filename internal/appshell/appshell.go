@@ -1,6 +1,6 @@
 // Package appshell renders every HTML page: it owns the shared page shell,
-// the partials both layouts use (head, language picker), and the
-// per-request language they need.
+// the partials both layouts use (head, brand, language picker), and the
+// per-request language and branding they need.
 package appshell
 
 import (
@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 
+	"declarativeauth/internal/branding"
 	"declarativeauth/internal/buildinfo"
 	"declarativeauth/internal/i18n"
 	"declarativeauth/internal/uiicons"
@@ -48,15 +49,17 @@ func MustParse(layoutFS fs.FS, layoutPath string, pageFS fs.FS, pagePath string)
 	return p
 }
 
-// UI renders pages in the visitor's language.
+// UI renders pages with the operator's branding in the visitor's language.
 // Its zero value (or nil) is usable and means the defaults.
 type UI struct {
+	Brand  *branding.Brand
 	Locale *i18n.Locale // when neither the cookie nor the browser decides
 }
 
 // view is what layouts receive; content templates only get Page.
 type view struct {
 	Page       any
+	Brand      *branding.Brand
 	Locale     *i18n.Locale
 	Locales    []*i18n.Locale
 	JSMessages map[string]string
@@ -99,6 +102,11 @@ func (u *UI) Render(w http.ResponseWriter, r *http.Request, p *Page, data any) {
 func (u *UI) RenderStatus(w http.ResponseWriter, r *http.Request, status int, p *Page, data any) {
 	locale := u.LocaleFor(r)
 	v := view{Page: data, Locale: locale, Locales: i18n.All(), JSMessages: locale.JS()}
+	if u != nil && u.Brand != nil {
+		v.Brand = u.Brand
+	} else {
+		v.Brand = branding.Default()
+	}
 	// The response to a form post can't be reloaded in another language.
 	if r.Method == http.MethodGet {
 		v.ReturnTo = r.URL.RequestURI()

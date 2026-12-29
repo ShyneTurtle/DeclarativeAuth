@@ -3,13 +3,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>{{.Page.Title}} - DeclarativeAuth</title>
+  <title>{{.Page.Title}} - {{.Brand.Name}}</title>
+  <link rel="icon" href="{{.Brand.Favicon.URL}}">
   <link rel="stylesheet" href="{{static "style.css"}}">
   <script>window.daMessages = {{.JSMessages}};</script>
 {{end}}
 
 {{define "brand"}}<a href="/" class="brand">
-  <span>DeclarativeAuth</span>
+  <picture>
+    {{with .Brand.LogoDark}}<source srcset="{{.URL}}" media="(prefers-color-scheme: dark)">{{end}}
+    <img src="{{.Brand.Logo.URL}}" alt="">
+  </picture>
+  <span>{{.Brand.Name}}</span>
 </a>{{end}}
 
 {{define "languages"}}{{if .ReturnTo}}

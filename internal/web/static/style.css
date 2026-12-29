@@ -142,7 +142,10 @@ body.web-page {
 /* The operator's logo and name. Height-bound only, so wide logos fit too. */
 .brand { display: inline-flex; align-items: center; gap: 0.6rem; min-width: 0; color: var(--text); font-size: 1.1rem; font-weight: 600; }
 .brand:hover { text-decoration: none; }
+.brand picture { display: contents; }
+.brand img { height: 32px; max-width: 200px; object-fit: contain; }
 .web-page .brand { font-size: 1.3rem; }
+.web-page .brand img { height: 40px; }
 
 .languages { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem; }
 .languages button { width: auto; padding: 0.25rem 0.6rem; background: none; color: var(--muted); font-size: 0.8rem; font-weight: 400; }

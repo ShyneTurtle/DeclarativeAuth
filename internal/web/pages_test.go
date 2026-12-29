@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"declarativeauth/internal/appshell"
+	"declarativeauth/internal/branding"
 )
 
 func renderLogin(t *testing.T, ui *appshell.UI, r *http.Request, data loginPageData) string {
@@ -20,14 +21,19 @@ func renderLogin(t *testing.T, ui *appshell.UI, r *http.Request, data loginPageD
 	return w.Body.String()
 }
 
-func TestLoginPage_Language(t *testing.T) {
+func TestLoginPage_BrandAndLanguage(t *testing.T) {
+	brand := branding.Default()
+	brand.Name = "Acme & Co"
 	r := httptest.NewRequest(http.MethodGet, "/login?return_to=%2Fx", nil)
 	r.Header.Set("Accept-Language", "fr-FR,fr;q=0.9")
-	body := renderLogin(t, nil, r, loginPageData{Title: "x"})
-	for _, want := range []string{`<html lang="fr">`, "Mot de passe", `value="/login?return_to=%2Fx"`} {
+	body := renderLogin(t, &appshell.UI{Brand: brand}, r, loginPageData{Title: "x"})
+	for _, want := range []string{`<html lang="fr">`, "x - Acme &amp; Co</title>", "Mot de passe", `rel="icon" href="/branding/`, `value="/login?return_to=%2Fx"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "DeclarativeAuth<") {
+		t.Error("default name shown despite custom branding")
 	}
 
 	// An explicit choice wins over the browser's preference.

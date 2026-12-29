@@ -278,3 +278,18 @@ func TestLoadServerConfigFromEnv_SambaReadersGroup_ValidConfigLoads(t *testing.T
 		t.Errorf("unexpected samba domain name: %q", cfg.LDAP.SambaDomainName)
 	}
 }
+
+func TestLoadServerConfigFromEnv_BrandNameIsTheDefaultLabel(t *testing.T) {
+	t.Setenv(EnvBrandingName, "Acme")
+	t.Setenv(EnvTOTPIssuer, "Acme VPN")
+	cfg, err := LoadServerConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Branding.Name != "Acme" || cfg.WebAuthn.RPDisplayName != "Acme" {
+		t.Errorf("brand name not used for passkeys: %+v %+v", cfg.Branding, cfg.WebAuthn)
+	}
+	if cfg.TOTP.Issuer != "Acme VPN" {
+		t.Errorf("explicit TOTP issuer overridden: %q", cfg.TOTP.Issuer)
+	}
+}

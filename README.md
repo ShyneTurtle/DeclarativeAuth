@@ -33,7 +33,8 @@ This is a lightweight & secure alternative to hard to heavy (authentik), hard to
   inheritance (diamond-safe, cycle-detected).
 - **Single static binary**, ~27MB container image, a few MB of RSS at idle.
 - **Passkey (WebAuthn) support**
-- **Translated** pages and emails (English, French), see [Languages](#languages).
+- **Your branding**: name, logo and favicon, see [Branding and languages](#branding-and-languages).
+- **Translated** pages and emails (English, French).
 - **Username or email, interchangeably**, both resolve to the same account.
 - **OIDC provider**: authorization code + PKCE, refresh token rotation with
   reuse detection, `client_credentials` for service clients, token
@@ -230,7 +231,8 @@ internal/store        Postgres access layer (credentials, sessions, reset tokens
 internal/auth         password hashing, Authenticate(), MFAPolicy, brute-force backoff, client IP
 internal/ldapserver   minimal LDAPv3 server (Bind + Search only)
 internal/oidcserver   authorization-code+PKCE OIDC provider
-internal/appshell     page rendering shared by web and admin: layout, language selection
+internal/appshell     page rendering shared by web and admin: layout, branding, language selection
+internal/branding     operator's name, logo and favicon
 internal/i18n         translations (locales/*.json) and language matching
 internal/web          login page, password reset flow, passkey (WebAuthn) flow, email-MFA flow, session cookie, CSRF
 internal/admin        gated admin UI (SMTP test, group graph, config editor)
@@ -316,7 +318,25 @@ Two independent layers, since neither can catch everything alone:
   substitute for actually running TLS; a network attacker who controls the
   connection can also tamper with the JavaScript itself.
 
-## Languages
+## Branding and languages
+
+Set `DECLARATIVEAUTH_BRANDING_NAME`, `DECLARATIVEAUTH_BRANDING_LOGO_FILE` and
+`DECLARATIVEAUTH_BRANDING_FAVICON_FILE` to replace DeclarativeAuth's own on every
+page. The name is also used in emails, and as the default passkey and
+authenticator-app label. The images are plain files, so mount them into the
+container:
+
+```yaml
+environment:
+  DECLARATIVEAUTH_BRANDING_NAME: Example Corp
+  DECLARATIVEAUTH_BRANDING_LOGO_FILE: /branding/logo.svg
+volumes:
+  - ./branding:/branding:ro
+```
+
+They are read at startup, and a missing or invalid one stops the server from
+starting. Add `DECLARATIVEAUTH_BRANDING_LOGO_DARK_FILE` if your logo is hard to
+see on a dark background.
 
 Pages follow the visitor's browser language, which they can override at the
 bottom of the page; `DECLARATIVEAUTH_DEFAULT_LANGUAGE` is the fallback. To add a

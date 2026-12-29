@@ -14,6 +14,7 @@ import (
 	"declarativeauth/internal/admin"
 	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
+	"declarativeauth/internal/branding"
 	"declarativeauth/internal/config"
 	"declarativeauth/internal/i18n"
 	"declarativeauth/internal/ldapserver"
@@ -39,7 +40,11 @@ import (
 func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotHolder, pool *pgxpool.Pool, logger *slog.Logger, reg *metrics.Registry) error {
 	warnInsecureConfig(cfg, logger)
 
-	ui := &appshell.UI{}
+	brand, err := branding.Load(cfg.Branding)
+	if err != nil {
+		return err
+	}
+	ui := &appshell.UI{Brand: brand}
 	if cfg.DefaultLanguage != "" {
 		locale, ok := i18n.Get(cfg.DefaultLanguage)
 		if !ok {
@@ -127,7 +132,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 	hasher := &auth.Hasher{Params: auth.DefaultArgon2Params}
 
 	mailClient := &mail.Client{Config: mail.Config{
-		AppName: "DeclarativeAuth",
+		AppName: brand.Name,
 		Host:    cfg.SMTP.Host, Port: cfg.SMTP.Port,
 		Username: cfg.SMTP.Username, Password: cfg.SMTP.Password, From: cfg.SMTP.From,
 		HeloDomain:  cfg.SMTP.HeloDomain,
@@ -267,6 +272,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		}
 
 		webMux := webHandlers.NewMux()
+		brand.RegisterRoutes(webMux)
 		resetHandlers := &web.ResetHandlers{
 			UI:       ui,
 			Tokens:   &store.ResetTokenStore{Pool: pool},

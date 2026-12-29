@@ -21,7 +21,7 @@ const defaultTimeout = 10 * time.Second
 
 // Config holds SMTP connection settings.
 type Config struct {
-	// AppName is how emails refer to this deployment.
+	// AppName is how emails refer to this deployment (the brand name).
 	AppName  string
 	Host     string
 	Port     int

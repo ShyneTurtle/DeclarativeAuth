@@ -144,6 +144,7 @@ type ServerConfig struct {
 	AdminUI        AdminUIConfig
 	TLS            TLSConfig
 	PasswordPolicy PasswordPolicyConfig
+	Branding       BrandingConfig
 	// DefaultLanguage is the UI language (e.g. "fr") for visitors whose
 	// browser asks for none that is available. Empty means English.
 	DefaultLanguage string
@@ -362,4 +363,13 @@ type WebAuthnConfig struct {
 	RPID          string
 	RPOrigins     []string
 	RPDisplayName string
+}
+
+// BrandingConfig replaces the product's own name and images. Every field is
+// optional; files are read once at startup (see internal/branding).
+type BrandingConfig struct {
+	Name         string
+	LogoFile     string
+	LogoDarkFile string
+	FaviconFile  string
 }
