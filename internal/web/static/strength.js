@@ -7,7 +7,13 @@
 (function () {
   "use strict";
 
-  var LABELS = ["very weak", "weak", "fair", "good", "strong"];
+  // Translations embedded by the page, see internal/i18n.
+  function t(key) {
+    return (window.daMessages || {})[key] || key;
+  }
+
+  var LABELS = [t("js.strength.0"), t("js.strength.1"), t("js.strength.2"), t("js.strength.3"), t("js.strength.4")];
+  var minStrength = parseInt(document.currentScript.getAttribute("data-min-strength"), 10) || 0;
   // Colors come from the shared CSS custom properties (see style.css)
   // rather than a second hardcoded copy here, so the palette only has one
   // place to change.
@@ -118,8 +124,6 @@
     var bar = document.getElementById("strength-bar");
     var label = document.getElementById("strength-label");
     var mismatch = document.getElementById("confirm-mismatch");
-    var script = document.querySelector('script[src$="/strength.js"]');
-    var minStrength = script ? parseInt(script.getAttribute("data-min-strength"), 10) || 0 : 0;
     if (!passwordInput || !bar || !label) return;
 
     function updateBar() {
@@ -130,7 +134,7 @@
       if (!passwordInput.value) {
         label.textContent = " ";
       } else {
-        label.textContent = LABELS[score] + (score < minStrength ? " (below required minimum)" : "");
+        label.textContent = LABELS[score] + (score < minStrength ? " " + t("js.strength.below_minimum") : "");
       }
     }
 

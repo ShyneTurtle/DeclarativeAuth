@@ -9,6 +9,7 @@
    --accent-soft, ...) so a palette change only has one place to edit per
    color, not one per place it's used. */
 :root {
+  color-scheme: light dark;
   --bg: #f4f5f7;
   --card-bg: #fff;
   --text: #1f2933;
@@ -44,8 +45,8 @@
   --node-stroke: var(--accent);
   --edge-stroke: #a5adba;
   /* Groups that force MFA on their members get the red/error family
-     instead of the default accent -- same "security-relevant, worth
-     standing out" reasoning as the logout tab above. */
+     instead of the default accent -- security-relevant, so
+     worth standing out. */
   --node-mfa-fill: var(--error-soft);
   --node-mfa-stroke: var(--error);
 
@@ -99,38 +100,57 @@
 }
 
 * { box-sizing: border-box; }
+/* Component classes below set their own display, which would otherwise beat
+   the browser's rule for the hidden attribute. */
+[hidden] { display: none !important; }
 body {
   font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
   margin: 0;
+  line-height: 1.5;
 }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-h1 { font-size: 1.4rem; margin: 0; }
-h2 { font-size: 1.05rem; margin: 1.75rem 0 0.75rem; }
-h2:first-child { margin-top: 0; }
+h1 { font-size: 1.35rem; line-height: 1.3; margin: 0; }
+h2 { display: flex; align-items: center; gap: 0.5rem; font-size: 1.05rem; margin: 0 0 0.35rem; }
+h2 svg { color: var(--muted); flex: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 p { line-height: 1.5; }
 
-/* A toggle switch to the left of its section's heading, with the current
-   status shown as a subtitle under the heading instead of as text next to
-   the switch (see the MFA toggle). The row carries the h2's usual margin
-   so the heading inside can be zeroed out without losing that spacing. */
-.mfa-row { display: flex; align-items: center; gap: 0.85rem; margin: 1.75rem 0 0.75rem; }
-.mfa-row:first-child { margin-top: 0; }
-.mfa-row h2 { margin: 0; }
-.mfa-row .muted { margin: 0.15rem 0 0; }
+/* One topic of a page (account settings, admin tools), ruled off from the
+   previous one. */
+section + section { margin-top: 1.75rem; padding-top: 1.75rem; border-top: 1px solid var(--border); }
+section > p.muted:first-of-type { margin: 0 0 1rem; }
+
+/* A setting's heading and current state, with its toggle on the far side. */
+.mfa-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.mfa-row .muted { margin: 0; }
 
 svg.icon, nav svg { width: 18px; height: 18px; flex: none; }
 
 /* ---- Public web pages: a single centered card ---- */
 body.web-page {
   display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 8vh;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 10vh 1rem 2rem;
   min-height: 100vh;
 }
+
+/* The operator's logo and name. Height-bound only, so wide logos fit too. */
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; min-width: 0; color: var(--text); font-size: 1.1rem; font-weight: 600; }
+.brand:hover { text-decoration: none; }
+.brand picture { display: contents; }
+.brand img { height: 32px; max-width: 200px; object-fit: contain; }
+.web-page .brand { font-size: 1.3rem; }
+.web-page .brand img { height: 40px; }
+
+.languages { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem; }
+.languages button { width: auto; padding: 0.25rem 0.6rem; background: none; color: var(--muted); font-size: 0.8rem; font-weight: 400; }
+.languages button:hover { background: none; color: var(--text); text-decoration: underline; }
+.languages button[aria-current] { color: var(--text); font-weight: 600; }
 .card {
   background: var(--card-bg);
   border: 1px solid var(--border);
@@ -138,32 +158,34 @@ body.web-page {
   box-shadow: var(--shadow);
   padding: 2rem;
 }
-body.web-page .card { width: min(420px, 92vw); }
-.web-page .card h1 { margin-bottom: 0; }
-
-/* Title row with room for an action on the far right (e.g. the "Log out"
-   button on the account page) -- plain h1 when a page has nothing to put
-   there, since .page-title just falls back to a single flex child. */
-.page-title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
-.page-title h1 { margin-bottom: 0; }
+body.web-page .card { width: 100%; max-width: 400px; }
+.web-page .card h1 { margin-bottom: 1.25rem; }
+.card form + form { margin-top: 0.6rem; }
+.card-links { margin: 1.25rem 0 0; text-align: center; font-size: 0.85rem; }
 
 label { display: block; margin-bottom: 0.85rem; font-size: 0.85rem; color: var(--muted); }
 label > span, label > strong { color: var(--text); }
 input[type=text], input[type=email], input[type=password], textarea {
   display: block;
   width: 100%;
-  padding: 0.4rem 0.55rem;
+  padding: 0.55rem 0.7rem;
   margin-top: 0.3rem;
   box-sizing: border-box;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1.3;
 }
-input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-textarea { font-family: ui-monospace, "SF Mono", Consolas, monospace; min-height: 520px; }
+input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.code-input[type=text] { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 1.3rem; letter-spacing: 0.4em; text-align: center; }
+.field-link { margin: -0.35rem 0 1rem; text-align: right; font-size: 0.85rem; }
+
+/* White margin included in both themes: scanners need the contrast. */
+.qr { display: block; margin: 0 auto 1rem; padding: 0.5rem; background: #fff; border-radius: 8px; box-sizing: content-box; }
+.secret { display: block; margin-bottom: 1.25rem; padding: 0.5rem 0.7rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-size: 0.85rem; overflow-wrap: anywhere; user-select: all; }
+textarea { font-family: ui-monospace, "SF Mono", Consolas, monospace; min-height: 520px; resize: vertical; }
 
 /* Toggle switch -- a <button type=submit> styled as an on/off slider
    rather than a real checkbox, since flipping it always means submitting
@@ -184,8 +206,8 @@ textarea { font-family: ui-monospace, "SF Mono", Consolas, monospace; min-height
    lone form button does (see "form > button" below) -- used for the email
    test's address field + send button, and the config editor's save +
    download actions. */
-.field-row, .button-row { display: flex; gap: 0.5rem; align-items: flex-end; }
-.field-row > label { flex: 1; margin-bottom: 0; }
+.field-row, .button-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end; }
+.field-row > label { flex: 1 1 14rem; margin-bottom: 0; }
 .field-row > button, .button-row > button, .button-row > .btn { flex: none; width: auto; white-space: nowrap; }
 
 button.small, .btn.small { padding: 0.3rem 0.55rem; font-size: 0.8rem; }
@@ -213,6 +235,7 @@ button, .btn {
   border: none;
   border-radius: 6px;
   cursor: pointer;
+  font: inherit;
   font-size: 0.9rem;
   font-weight: 500;
 }
@@ -224,7 +247,9 @@ button.secondary, .btn.secondary { background: transparent; color: var(--text); 
    button visibly commits to the accent color instead of just gaining a
    faint background wash. */
 button.secondary:hover, .btn.secondary:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-form > button, form > .btn { width: 100%; justify-content: center; }
+form > button, form > .btn, .wide { width: 100%; justify-content: center; }
+/* ...except where the form is just a carrier for one inline action. */
+.button-row > form > button, .row-action > form > button { width: auto; }
 
 .error, .success {
   display: flex;
@@ -239,14 +264,18 @@ form > button, form > .btn { width: 100%; justify-content: center; }
 .success { color: var(--success); background: var(--success-soft); }
 .error svg, .success svg { flex: none; }
 
-.muted { color: var(--muted); font-size: 0.85rem; }
+.muted { color: var(--muted); font-size: 0.875rem; }
+[role=status]:empty { display: none; }
+#passkey-status { margin: 0.75rem 0 0; }
 
 .divider { display: flex; align-items: center; gap: 0.75rem; margin: 1.25rem 0; color: var(--muted); font-size: 0.8rem; }
 .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 
+.table-wrap { overflow-x: auto; margin-bottom: 1rem; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid var(--border); }
 th { color: var(--muted); font-weight: 500; }
+.row-action { text-align: right; white-space: nowrap; }
 
 .strength-meter { height: 6px; background: var(--meter-track); border-radius: 3px; margin-top: -0.5rem; margin-bottom: 0.25rem; overflow: hidden; }
 .strength-meter-bar { height: 100%; width: 0; background: var(--meter-track); transition: width 0.15s ease, background 0.15s ease; }
@@ -261,7 +290,9 @@ th { color: var(--muted); font-weight: 500; }
    themselves are the card's header (see .tabbed-card) rather than a
    separate title bar sitting above it, so there's no second heading row
    to keep in sync between pages either. */
-.app-shell { max-width: 900px; margin: 0 auto; padding: 2.5rem 1.5rem; }
+.app-shell { max-width: 900px; margin: 0 auto; padding: 1.5rem 1.5rem 2.5rem; }
+.app-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
+.app-shell .languages { margin-top: 1.25rem; }
 
 .tabbed-card {
   background: var(--card-bg);
@@ -272,7 +303,7 @@ th { color: var(--muted); font-weight: 500; }
 }
 .tabbed-card .card-body { padding: 2rem; }
 
-.tabs { display: flex; align-items: center; gap: 0.25rem; padding: 0 1.5rem; border-bottom: 1px solid var(--border); }
+.tabs { display: flex; align-items: center; gap: 0.25rem; padding: 0 1.15rem; border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; }
 .tabs .tab {
   display: flex;
   align-items: center;
@@ -280,22 +311,13 @@ th { color: var(--muted); font-weight: 500; }
   padding: 0.85rem;
   color: var(--muted);
   border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
   font-size: 0.9rem;
+  white-space: nowrap;
 }
 .tabs .tab:hover { color: var(--text); text-decoration: none; }
 .tabs .tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .tabs .tab.disabled { color: var(--muted); opacity: 0.55; cursor: default; }
 .tabs .tab.disabled:hover { text-decoration: none; }
-/* Pushed to the far right of the same row via margin-left:auto instead of
-   a separate title-row action slot -- see the layout templates. It's given
-   --error (rather than --muted like the other tabs) so it reads as a
-   distinct, deliberate action instead of blending into the section tabs --
-   the same token already used for destructive/warning states elsewhere,
-   not a one-off color. */
-.tabs .logout-tab { margin-left: auto; color: var(--error); }
-.tabs .logout-tab:hover { color: var(--error); border-bottom-color: var(--error); }
-
 /* Discovered config files as pill/chip-shaped selectors -- fully rounded
    ends (border-radius: 999px, not the app's usual 6-10px) and a visible
    gap between each chip instead of the plain-text-link look tabs
@@ -346,11 +368,6 @@ th { color: var(--muted); font-weight: 500; }
 .group-detail-header { display: flex; align-items: center; gap: 0.75rem; }
 .group-detail-header h3 { margin: 0; font-size: 1rem; flex: 1; }
 .badge-mfa { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.2rem 0.65rem; border-radius: 999px; background: var(--node-mfa-fill); color: var(--node-mfa-stroke); font-size: 0.75rem; font-weight: 600; }
-/* Without this, the badge's own `display: inline-flex` above (a class
-   selector) outranks the UA stylesheet's plain `[hidden] { display: none }`
-   (an attribute selector), so toggling the `hidden` property from JS did
-   nothing and the badge showed on every group regardless of requireMFA. */
-.badge-mfa[hidden] { display: none; }
 .badge-mfa svg { width: 13px; height: 13px; }
 
 #gd-body h4 { font-size: 0.8rem; color: var(--muted); margin: 1.1rem 0 0.4rem; text-transform: uppercase; letter-spacing: 0.03em; }
@@ -363,3 +380,12 @@ th { color: var(--muted); font-weight: 500; }
 .chip-user { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
 .chip-target { background: var(--accent); color: var(--button-text); font-weight: 600; }
 .chip-arrow { color: var(--muted); margin: 0 0.15rem; font-size: 0.8rem; }
+
+@media (max-width: 600px) {
+  .app-shell { padding: 1rem 0.75rem 2rem; }
+  .tabbed-card .card-body, .card { padding: 1.25rem; }
+  .tabs { padding: 0 0.4rem; scrollbar-width: none; }
+  .tabs .tab { padding: 0.85rem 0.6rem; }
+  .tabs .tab svg { display: none; }
+  body.web-page { padding-top: 5vh; }
+}

@@ -12,13 +12,18 @@ import (
 	"time"
 
 	"declarativeauth/internal/admin"
+	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
+	"declarativeauth/internal/branding"
 	"declarativeauth/internal/config"
+	"declarativeauth/internal/i18n"
 	"declarativeauth/internal/ldapserver"
 	"declarativeauth/internal/mail"
 	"declarativeauth/internal/metrics"
 	"declarativeauth/internal/oidcserver"
 	"declarativeauth/internal/store"
+	"declarativeauth/internal/totp"
+	"declarativeauth/internal/verifyapi"
 	"declarativeauth/internal/web"
 
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -34,6 +39,19 @@ import (
 // this seam.
 func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotHolder, pool *pgxpool.Pool, logger *slog.Logger, reg *metrics.Registry) error {
 	warnInsecureConfig(cfg, logger)
+
+	brand, err := branding.Load(cfg.Branding)
+	if err != nil {
+		return err
+	}
+	ui := &appshell.UI{Brand: brand}
+	if cfg.DefaultLanguage != "" {
+		locale, ok := i18n.Get(cfg.DefaultLanguage)
+		if !ok {
+			return fmt.Errorf("%s: no translation for %q", config.EnvDefaultLanguage, cfg.DefaultLanguage)
+		}
+		ui.Locale = locale
+	}
 
 	trustedCIDRs := append([]string{}, cfg.Network.TrustedProxies...)
 	if cfg.Network.TrustsDefaultGateway() {
@@ -87,18 +105,35 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 	}
 
 	sessionStore := &store.SessionStore{Pool: pool}
+	mfaSettings := &store.UserMFASettingsStore{Pool: pool}
+	mfaPolicy := &auth.MFAPolicy{Snapshot: holder.Get, Settings: mfaSettings}
+	// Authenticator-app (TOTP) second factor; nil when no encryption key is
+	// configured, which also disables its enrolment UI and the MFA listener.
+	var totpStore *store.TOTPStore
+	if cfg.TOTP.EncryptionKey != nil {
+		totpCipher, err := totp.NewCipher(cfg.TOTP.EncryptionKey)
+		if err != nil {
+			return fmt.Errorf("totp: %w", err)
+		}
+		totpStore = &store.TOTPStore{Pool: pool, Cipher: totpCipher}
+	}
 	authenticator := &auth.Authenticator{
 		Snapshot:    holder.Get,
 		Credentials: &store.CredentialStore{Pool: pool},
 		Hasher:      &auth.Hasher{Params: auth.DefaultArgon2Params},
 		RateLimiter: loginRateLimiter,
 		Logger:      logger,
+		MFA:         mfaPolicy,
+	}
+	if totpStore != nil {
+		authenticator.TOTP = totpStore
 	}
 	auditStore := &store.AuditStore{Pool: pool}
 	hasher := &auth.Hasher{Params: auth.DefaultArgon2Params}
 
 	mailClient := &mail.Client{Config: mail.Config{
-		Host: cfg.SMTP.Host, Port: cfg.SMTP.Port,
+		AppName: brand.Name,
+		Host:    cfg.SMTP.Host, Port: cfg.SMTP.Port,
 		Username: cfg.SMTP.Username, Password: cfg.SMTP.Password, From: cfg.SMTP.From,
 		HeloDomain:  cfg.SMTP.HeloDomain,
 		ImplicitTLS: cfg.SMTP.ImplicitTLS, Timeout: cfg.SMTP.Timeout.Std(),
@@ -208,10 +243,9 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		g.Go(func() error {
 			return maintainOIDCState(gctx, oidcKeys, oidcCodes, oidcRevocations, cfg.OIDC.SigningAlg, cfg.OIDC.KeyRotationInterval.Std(), cfg.OIDC.KeyOverlap.Std(), logger)
 		})
-		mfaSettings := &store.UserMFASettingsStore{Pool: pool}
 		mfaChallenges := &store.EmailChallengeStore{Pool: pool}
-		mfaPolicy := &auth.MFAPolicy{Snapshot: holder.Get, Settings: mfaSettings}
 		webHandlers := &web.Handlers{
+			UI:                  ui,
 			Authenticator:       authenticator,
 			Sessions:            sessions,
 			TrustedProxies:      trustedProxies,
@@ -222,6 +256,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			MFAPolicy:           mfaPolicy,
 			MFAChallenges:       mfaChallenges,
 			MFAMail:             mailClient,
+			TOTP:                totpStore,
 			OnLoginResult: func(success bool, d time.Duration) {
 				if reg == nil {
 					return
@@ -237,7 +272,9 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		}
 
 		webMux := webHandlers.NewMux()
+		brand.RegisterRoutes(webMux)
 		resetHandlers := &web.ResetHandlers{
+			UI:       ui,
 			Tokens:   &store.ResetTokenStore{Pool: pool},
 			Creds:    &store.CredentialStore{Pool: pool},
 			Snapshot: holder.Get,
@@ -256,6 +293,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		resetHandlers.RegisterRoutes(webMux, trustedProxies, sessions.CurrentUser, cfg.AdminUI.AdminGroup)
 
 		mfaHandlers := &web.MFAHandlers{
+			UI:             ui,
 			Snapshot:       holder.Get,
 			Settings:       mfaSettings,
 			Challenges:     mfaChallenges,
@@ -264,8 +302,24 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			TrustedProxies: trustedProxies,
 			Audit:          auditStore,
 			Logger:         logger,
+			TOTP:           totpStore,
+			Policy:         mfaPolicy,
+			Issuer:         cfg.TOTP.Issuer,
 		}
 		mfaHandlers.RegisterRoutes(webMux)
+
+		if totpStore != nil {
+			(&web.TOTPHandlers{
+				UI:             ui,
+				Store:          totpStore,
+				Snapshot:       holder.Get,
+				Sessions:       sessions,
+				TrustedProxies: trustedProxies,
+				Audit:          auditStore,
+				Issuer:         cfg.TOTP.Issuer,
+				Logger:         logger,
+			}).RegisterRoutes(webMux)
+		}
 
 		if cfg.WebAuthn.Enabled {
 			if cfg.WebAuthn.RPID == "" || len(cfg.WebAuthn.RPOrigins) == 0 {
@@ -307,6 +361,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 
 		if cfg.AdminUI.Enabled {
 			adminHandlers := &admin.Handlers{
+				UI:                  ui,
 				Snapshot:            holder.Get,
 				CurrentUser:         sessions.CurrentUser,
 				AdminGroup:          cfg.AdminUI.AdminGroup,
@@ -364,6 +419,27 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 				return serveHTTPUntilDone(gctx, httpSrv, true, logger)
 			})
 		}
+	}
+
+	if cfg.Verify.SecureListenAddr != "" {
+		tlsCfg, err := buildTLSConfig(gctx, cfg.TLS, cfg.Verify.TLS, logger)
+		if err != nil {
+			return fmt.Errorf("verify API TLS: %w", err)
+		}
+		mux := http.NewServeMux()
+		(&verifyapi.Handler{
+			Authenticator: authenticator,
+			Snapshot:      holder.Get,
+			CallerGroup:   cfg.Verify.CallerGroup,
+			Audit:         auditStore,
+			Logger:        logger,
+		}).RegisterRoutes(mux)
+		httpSrv := &http.Server{Addr: cfg.Verify.SecureListenAddr, Handler: mux, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
+		addr := cfg.Verify.SecureListenAddr
+		g.Go(func() error {
+			logger.Info("verify API listener started", "component", "verifyapi", "addr", addr, "tls", true)
+			return serveHTTPUntilDone(gctx, httpSrv, true, logger)
+		})
 	}
 
 	if cfg.Metrics.ListenAddr != "" && reg != nil {

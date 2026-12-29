@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"html/template"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
+	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
 	"declarativeauth/internal/identity"
 	"declarativeauth/internal/mail"
@@ -19,6 +20,7 @@ import (
 // Handlers wires the web login/logout endpoints and the user's home/profile
 // page to the shared auth core.
 type Handlers struct {
+	UI             *appshell.UI
 	Authenticator  *auth.Authenticator
 	Sessions       *SessionManager
 	TrustedProxies *auth.TrustedProxies
@@ -50,6 +52,10 @@ type Handlers struct {
 	MFAMail       *mail.Client
 	MFACodeTTL    time.Duration // defaults to 10 minutes if zero, see mfaChallengeTTL
 
+	// TOTP, if non-nil, enables the authenticator-app section of the home
+	// page (see TOTPHandlers).
+	TOTP *store.TOTPStore
+
 	// OnLoginResult is an optional metrics hook, called after every login
 	// attempt (mirrors ldapserver.Handler.OnBind so both protocols feed the
 	// same declarativeauth_login_attempts_total / _duration_seconds metrics
@@ -67,6 +73,7 @@ func (h *Handlers) NewMux() *http.ServeMux {
 	mux.HandleFunc("/", h.handleHome)
 	mux.HandleFunc("/login", h.handleLogin)
 	mux.HandleFunc("/logout", h.handleLogout)
+	mux.HandleFunc("/language", h.handleLanguage)
 	mux.Handle("/static/", cacheStatic(http.FileServer(http.FS(assetsFS))))
 	return mux
 }
@@ -90,7 +97,7 @@ type passkeyView struct {
 	Name       string
 	IDBase64   string
 	CreatedAt  string
-	LastUsedAt string
+	LastUsedAt string // empty: never
 }
 
 type homePageData struct {
@@ -110,6 +117,8 @@ type homePageData struct {
 	Passkeys            []passkeyView
 	MFARequired         bool // declaratively required: the toggle below is hidden, not just disabled
 	MFASelfEnabled      bool
+	TOTPEnabled         bool // authenticator-app support is configured
+	TOTPEnrolled        bool
 	Error               string
 }
 
@@ -148,10 +157,9 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 		views = make([]passkeyView, len(stored))
 		for i, sc := range stored {
 			views[i] = passkeyView{
-				Name:       sc.Name,
-				IDBase64:   base64.RawURLEncoding.EncodeToString(sc.Credential.ID),
-				CreatedAt:  sc.CreatedAt.Format("2006-01-02 15:04"),
-				LastUsedAt: "never",
+				Name:      sc.Name,
+				IDBase64:  base64.RawURLEncoding.EncodeToString(sc.Credential.ID),
+				CreatedAt: sc.CreatedAt.Format("2006-01-02 15:04"),
 			}
 			if sc.LastUsedAt != nil {
 				views[i].LastUsedAt = sc.LastUsedAt.Format("2006-01-02 15:04")
@@ -173,8 +181,18 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	render(w, homeTmpl, homePageData{
-		Title:               "My account",
+	totpEnrolled := false
+	if h.TOTP != nil {
+		var err error
+		totpEnrolled, err = h.TOTP.IsEnrolled(r.Context(), username)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+	}
+
+	h.UI.Render(w, r, homeTmpl, homePageData{
+		Title:               h.UI.T(r, "account.title"),
 		Username:            username,
 		Active:              "account",
 		DisplayName:         u.DisplayNameOrDefault(),
@@ -186,6 +204,8 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 		Passkeys:            views,
 		MFARequired:         mfaRequired,
 		MFASelfEnabled:      mfaSelfEnabled,
+		TOTPEnabled:         h.TOTP != nil,
+		TOTPEnrolled:        totpEnrolled,
 	})
 }
 
@@ -197,6 +217,8 @@ type loginPageData struct {
 	// Username pre-fills the username field -- set from the OIDC
 	// authorize request's login_hint, when /authorize redirected here.
 	Username string
+	// PasskeysEnabled offers passkeys, both as a button and in autofill.
+	PasskeysEnabled bool
 }
 
 func (h *Handlers) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -227,8 +249,9 @@ func (h *Handlers) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		token := IssueCSRFToken(w, r, secure)
-		render(w, loginTmpl, loginPageData{
-			Title: "Log in", CSRFToken: token, ReturnTo: returnTo,
+		h.UI.Render(w, r, loginTmpl, loginPageData{
+			PasskeysEnabled: h.Passkeys != nil,
+			Title:           h.UI.T(r, "login.title"), CSRFToken: token, ReturnTo: returnTo,
 			Username: r.URL.Query().Get("login_hint"),
 		})
 		return
@@ -236,8 +259,7 @@ func (h *Handlers) handleLogin(w http.ResponseWriter, r *http.Request) {
 		h.handleLoginSubmit(w, r, secure)
 		return
 	default:
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		render(w, errorTmpl, errorPageData{Title: "Error", Message: "Method not allowed."})
+		h.UI.RenderStatus(w, r, http.StatusMethodNotAllowed, errorTmpl, errorPageData{Title: h.UI.T(r, "common.error"), Message: h.UI.T(r, "common.method_not_allowed")})
 	}
 }
 
@@ -249,7 +271,7 @@ type errorPageData struct {
 func (h *Handlers) handleLoginSubmit(w http.ResponseWriter, r *http.Request, secure bool) {
 	returnTo := sanitizeReturnTo(r.FormValue("return_to"))
 	if !ValidCSRF(r) {
-		render(w, loginTmpl, loginPageData{Title: "Log in", Error: "Your session expired, please try again.", CSRFToken: IssueCSRFToken(w, r, secure), ReturnTo: returnTo})
+		h.UI.Render(w, r, loginTmpl, loginPageData{PasskeysEnabled: h.Passkeys != nil, Title: h.UI.T(r, "login.title"), Error: h.UI.T(r, "common.session_expired"), CSRFToken: IssueCSRFToken(w, r, secure), ReturnTo: returnTo})
 		return
 	}
 
@@ -291,7 +313,7 @@ func (h *Handlers) handleLoginSubmit(w http.ResponseWriter, r *http.Request, sec
 			}
 		}
 		// Generic error regardless of cause, to avoid user enumeration.
-		render(w, loginTmpl, loginPageData{Title: "Log in", Error: "Invalid username or password.", CSRFToken: IssueCSRFToken(w, r, secure), ReturnTo: returnTo})
+		h.UI.Render(w, r, loginTmpl, loginPageData{PasskeysEnabled: h.Passkeys != nil, Title: h.UI.T(r, "login.title"), Error: h.UI.T(r, "login.invalid"), CSRFToken: IssueCSRFToken(w, r, secure), ReturnTo: returnTo})
 		return
 	}
 
@@ -338,20 +360,13 @@ func (h *Handlers) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // sanitizeReturnTo only allows same-site relative paths, guarding against
-// open-redirect via a crafted return_to value.
+// open-redirect via a crafted return_to value. Browsers read a backslash as a
+// slash and drop tabs and newlines, so any of those could turn a harmless
+// looking path into "//other-site".
 func sanitizeReturnTo(v string) string {
-	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
+	if !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") ||
+		strings.Contains(v, `\`) || strings.ContainsFunc(v, unicode.IsControl) {
 		return "/"
 	}
 	return v
-}
-
-// render executes tmpl's "layout" template -- for most pages that's this
-// package's own narrow auth-page shell (templates/layout.html), but for
-// homeTmpl specifically it's the shared tabbed shell from internal/appshell
-// (see mustParseShell), since each *template.Template built by mustParse/
-// mustParseShell only ever has one "layout" definition in it.
-func render(w http.ResponseWriter, tmpl *template.Template, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = tmpl.ExecuteTemplate(w, "layout", data)
 }

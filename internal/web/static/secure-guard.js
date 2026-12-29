@@ -23,7 +23,7 @@
     if (!container || container.querySelector(".insecure-banner")) return;
     var p = document.createElement("p");
     p.className = "error insecure-banner";
-    p.textContent = "This page was loaded over an insecure connection (plain HTTP). Passwords will not be submitted until this is fixed.";
+    p.textContent = (window.daMessages || {})["js.insecure"];
     var h1 = container.querySelector("h1");
     if (h1 && h1.parentNode === container) {
       h1.insertAdjacentElement("afterend", p);

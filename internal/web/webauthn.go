@@ -19,7 +19,10 @@ import (
 
 const (
 	webauthnCeremonyCookieName = "da_webauthn_ceremony"
-	webauthnCeremonyTTL        = 5 * time.Minute
+	webauthnRegisterTTL        = 5 * time.Minute
+	// Long, because the login page's autofill request waits in the background
+	// for as long as the page is open.
+	webauthnLoginTTL = time.Hour
 )
 
 // webauthnUser adapts a resolved account (identity.Snapshot user + their
@@ -121,7 +124,7 @@ func (h *PasskeyHandlers) handleRegisterStart(w http.ResponseWriter, r *http.Req
 		http.Error(w, "could not start passkey registration: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := h.saveCeremony(ctx, w, r, session); err != nil {
+	if err := h.saveCeremony(ctx, w, r, session, webauthnRegisterTTL); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -225,7 +228,7 @@ func (h *PasskeyHandlers) handleLoginStart(w http.ResponseWriter, r *http.Reques
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if err := h.saveCeremony(ctx, w, r, session); err != nil {
+	if err := h.saveCeremony(ctx, w, r, session, webauthnLoginTTL); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -303,12 +306,12 @@ func (h *PasskeyHandlers) handleLoginFinish(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, map[string]string{"redirect": returnTo})
 }
 
-func (h *PasskeyHandlers) saveCeremony(ctx context.Context, w http.ResponseWriter, r *http.Request, session *webauthn.SessionData) error {
+func (h *PasskeyHandlers) saveCeremony(ctx context.Context, w http.ResponseWriter, r *http.Request, session *webauthn.SessionData, ttl time.Duration) error {
 	id, err := randomToken(24)
 	if err != nil {
 		return err
 	}
-	if err := h.Ceremonies.Save(ctx, id, session, webauthnCeremonyTTL); err != nil {
+	if err := h.Ceremonies.Save(ctx, id, session, ttl); err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -318,7 +321,7 @@ func (h *PasskeyHandlers) saveCeremony(ctx context.Context, w http.ResponseWrite
 		HttpOnly: true,
 		Secure:   h.TrustedProxies.IsForwardedHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(webauthnCeremonyTTL.Seconds()),
+		MaxAge:   int(ttl.Seconds()),
 	})
 	return nil
 }

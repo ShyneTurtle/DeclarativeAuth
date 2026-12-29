@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"declarativeauth/internal/totp"
 )
 
 // sambaDomainSIDPattern matches a Windows/Samba domain SID: "S-1-5-21-"
@@ -117,6 +119,24 @@ const (
 	EnvTLSKeyFile    = "DECLARATIVEAUTH_TLS_KEY_FILE"
 	EnvTLSMinVersion = "DECLARATIVEAUTH_TLS_MIN_VERSION"
 
+	// EnvTOTPEncryptionKey (64 hex chars = 32 bytes, e.g. `openssl rand -hex
+	// 32`) enables authenticator-app enrolment and seals the stored secrets.
+	// Losing or changing it invalidates every enrolment.
+	EnvTOTPEncryptionKey = "DECLARATIVEAUTH_TOTP_ENCRYPTION_KEY"
+	// EnvTOTPIssuer is the label shown in authenticator apps.
+	EnvTOTPIssuer = "DECLARATIVEAUTH_TOTP_ISSUER"
+
+	// EnvVerifySecureListenAddr enables the credential-verification API (HTTPS,
+	// see internal/verifyapi): POST /v1/verify checks a user's password and, for
+	// users subject to MFA, their authenticator-app code. Meant for trusted
+	// internal services only (a VPN), so expose it inside the cluster, never
+	// publicly. Each caller authenticates with its own account, which must be
+	// a member of EnvVerifyCallerGroup (default "credential-verifiers").
+	EnvVerifySecureListenAddr = "DECLARATIVEAUTH_VERIFY_SECURE_LISTEN_ADDR"
+	EnvVerifyCallerGroup      = "DECLARATIVEAUTH_VERIFY_CALLER_GROUP"
+	EnvVerifyTLSCertFile      = "DECLARATIVEAUTH_VERIFY_TLS_CERT_FILE"
+	EnvVerifyTLSKeyFile       = "DECLARATIVEAUTH_VERIFY_TLS_KEY_FILE"
+
 	EnvPasswordPolicyMinLength   = "DECLARATIVEAUTH_PASSWORD_POLICY_MIN_LENGTH"
 	EnvPasswordPolicyMinStrength = "DECLARATIVEAUTH_PASSWORD_POLICY_MIN_STRENGTH"
 
@@ -137,6 +157,16 @@ const (
 	// EnvWebAuthnRPDisplayName is the human-readable Relying Party name
 	// shown by the browser/OS passkey UI during registration.
 	EnvWebAuthnRPDisplayName = "DECLARATIVEAUTH_WEBAUTHN_RP_DISPLAY_NAME"
+
+	// EnvBrandingName replaces "DeclarativeAuth" on pages and in emails, and is
+	// the default for EnvTOTPIssuer and EnvWebAuthnRPDisplayName. The image
+	// variables are file paths, see BrandingConfig.
+	EnvBrandingName         = "DECLARATIVEAUTH_BRANDING_NAME"
+	EnvBrandingLogoFile     = "DECLARATIVEAUTH_BRANDING_LOGO_FILE"
+	EnvBrandingLogoDarkFile = "DECLARATIVEAUTH_BRANDING_LOGO_DARK_FILE"
+	EnvBrandingFaviconFile  = "DECLARATIVEAUTH_BRANDING_FAVICON_FILE"
+
+	EnvDefaultLanguage = "DECLARATIVEAUTH_DEFAULT_LANGUAGE"
 )
 
 // LoadServerConfigFromEnv builds the server's runtime configuration purely
@@ -164,6 +194,13 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 			TLS: TLSListenerConfig{
 				CertFile: os.Getenv(EnvLDAPTLSCertFile),
 				KeyFile:  os.Getenv(EnvLDAPTLSKeyFile),
+			},
+		},
+		Verify: VerifyConfig{
+			SecureListenAddr: os.Getenv(EnvVerifySecureListenAddr),
+			TLS: TLSListenerConfig{
+				CertFile: os.Getenv(EnvVerifyTLSCertFile),
+				KeyFile:  os.Getenv(EnvVerifyTLSKeyFile),
 			},
 		},
 		OIDC: OIDCConfig{
@@ -202,6 +239,13 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 			KeyFile:    os.Getenv(EnvTLSKeyFile),
 			MinVersion: getenv(EnvTLSMinVersion, "1.2"),
 		},
+		Branding: BrandingConfig{
+			Name:         getenv(EnvBrandingName, "DeclarativeAuth"),
+			LogoFile:     os.Getenv(EnvBrandingLogoFile),
+			LogoDarkFile: os.Getenv(EnvBrandingLogoDarkFile),
+			FaviconFile:  os.Getenv(EnvBrandingFaviconFile),
+		},
+		DefaultLanguage: os.Getenv(EnvDefaultLanguage),
 	}
 
 	var err error
@@ -217,6 +261,13 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.LDAP.RequireTLS, err = getenvBool(EnvLDAPRequireTLS, true); err != nil {
 		return nil, err
 	}
+	cfg.TOTP.Issuer = getenv(EnvTOTPIssuer, cfg.Branding.Name)
+	if k := os.Getenv(EnvTOTPEncryptionKey); k != "" {
+		if cfg.TOTP.EncryptionKey, err = totp.ParseKey(k); err != nil {
+			return nil, fmt.Errorf("%s: %w", EnvTOTPEncryptionKey, err)
+		}
+	}
+	cfg.Verify.CallerGroup = getenv(EnvVerifyCallerGroup, "credential-verifiers")
 	if cfg.LDAP.SambaReadersGroup != "" {
 		if cfg.LDAP.SambaDomainSID == "" || cfg.LDAP.SambaDomainName == "" {
 			return nil, fmt.Errorf("%s requires both %s and %s to be set", EnvLDAPSambaReadersGroup, EnvLDAPSambaDomainSID, EnvLDAPSambaDomainName)
@@ -306,7 +357,7 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.WebAuthn.Enabled, err = getenvBool(EnvWebAuthnEnabled, true); err != nil {
 		return nil, err
 	}
-	cfg.WebAuthn.RPDisplayName = getenv(EnvWebAuthnRPDisplayName, "DeclarativeAuth")
+	cfg.WebAuthn.RPDisplayName = getenv(EnvWebAuthnRPDisplayName, cfg.Branding.Name)
 	cfg.WebAuthn.RPID = os.Getenv(EnvWebAuthnRPID)
 	cfg.WebAuthn.RPOrigins = getenvCSV(EnvWebAuthnRPOrigins)
 	if cfg.WebAuthn.RPID == "" || len(cfg.WebAuthn.RPOrigins) == 0 {

@@ -144,7 +144,31 @@ type ServerConfig struct {
 	AdminUI        AdminUIConfig
 	TLS            TLSConfig
 	PasswordPolicy PasswordPolicyConfig
-	WebAuthn       WebAuthnConfig
+	Branding       BrandingConfig
+	// DefaultLanguage is the UI language (e.g. "fr") for visitors whose
+	// browser asks for none that is available. Empty means English.
+	DefaultLanguage string
+	WebAuthn        WebAuthnConfig
+	TOTP            TOTPConfig
+	Verify          VerifyConfig
+}
+
+// VerifyConfig configures the credential-verification API: an HTTPS endpoint
+// for trusted internal services (e.g. the VPN) to check "password + optional
+// authenticator code" with MFA enforced, see internal/verifyapi.
+type VerifyConfig struct {
+	SecureListenAddr string
+	TLS              TLSListenerConfig
+	// CallerGroup is the group a caller's own account must belong to.
+	CallerGroup string
+}
+
+// TOTPConfig configures authenticator-app (TOTP) second factors. TOTP is
+// enabled by setting EncryptionKey (32 bytes, decoded from EnvTOTPEncryptionKey).
+type TOTPConfig struct {
+	EncryptionKey []byte
+	// Issuer is the label shown in the authenticator app.
+	Issuer string
 }
 
 type LoggingConfig struct {
@@ -339,4 +363,13 @@ type WebAuthnConfig struct {
 	RPID          string
 	RPOrigins     []string
 	RPDisplayName string
+}
+
+// BrandingConfig replaces the product's own name and images. Every field is
+// optional; files are read once at startup (see internal/branding).
+type BrandingConfig struct {
+	Name         string
+	LogoFile     string
+	LogoDarkFile string
+	FaviconFile  string
 }

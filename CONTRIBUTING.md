@@ -52,6 +52,14 @@ Add a new `internal/store/migrations/000NN_description.sql` file with
 pattern). Migrations run automatically on `declarativeauth serve` startup,
 or standalone via `declarativeauth migrate`.
 
+## Adding a language
+
+Copy `internal/i18n/locales/en.json` to `<language tag>.json` (e.g. `de.json`)
+and translate the values, keeping the `%s`/`%d` placeholders in the same order.
+It is picked up automatically. Keys ending in `.one`/`.other` are plural forms;
+add `.few`, `.many`... if the language has them. `go test ./internal/i18n` reports
+missing or mismatched messages.
+
 ## Code conventions
 
 - No comments explaining *what* code does when names already convey it;

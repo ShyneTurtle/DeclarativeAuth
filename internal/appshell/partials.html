@@ -1,0 +1,25 @@
+{{/* Pieces shared by both layouts. "." is always appshell's view. */}}
+{{define "head"}}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{.Page.Title}} - {{.Brand.Name}}</title>
+  <link rel="icon" href="{{.Brand.Favicon.URL}}">
+  <link rel="stylesheet" href="{{static "style.css"}}">
+  <script>window.daMessages = {{.JSMessages}};</script>
+{{end}}
+
+{{define "brand"}}<a href="/" class="brand">
+  <picture>
+    {{with .Brand.LogoDark}}<source srcset="{{.URL}}" media="(prefers-color-scheme: dark)">{{end}}
+    <img src="{{.Brand.Logo.URL}}" alt="">
+  </picture>
+  <span>{{.Brand.Name}}</span>
+</a>{{end}}
+
+{{define "languages"}}{{if .ReturnTo}}
+<form method="post" action="/language" class="languages" aria-label="{{t "language.label"}}">
+  <input type="hidden" name="return_to" value="{{.ReturnTo}}">
+  {{range .Locales}}<button type="submit" name="lang" value="{{.Code}}" lang="{{.Code}}"{{if eq .Code $.Locale.Code}} aria-current="true"{{end}}>{{.Name}}</button>{{end}}
+</form>
+{{end}}{{end}}

@@ -1,21 +1,24 @@
 {{define "content"}}
-{{if .Result}}<p class="success">{{icon "check"}}{{.Result}}</p>{{end}}
-{{if .Error}}<p class="error">{{icon "warning"}}{{.Error}}</p>{{end}}
+{{if .Result}}<p class="success" role="status">{{icon "check"}}{{.Result}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{icon "warning"}}{{.Error}}</p>{{end}}
 
-<h2>{{icon "mail"}} Email test</h2>
-<p class="muted">Send a test email through the configured SMTP server to confirm it's set up correctly.</p>
+<section>
+<h2>{{icon "mail"}}{{t "admin.email_test"}}</h2>
+<p class="muted">{{t "admin.email_test_intro"}}</p>
 <form method="post" action="/admin/smtp-test">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="field-row">
-    <label>Send to
+    <label>{{t "admin.send_to"}}
       <input type="email" name="to" required>
     </label>
-    <button type="submit">{{icon "send"}}Send test email</button>
+    <button type="submit">{{icon "send"}}{{t "admin.send_test"}}</button>
   </div>
 </form>
+</section>
 
-<h2>{{icon "graph"}} Group graph</h2>
-<p class="muted">{{.GroupCount}} groups, {{.EdgeCount}} inheritance edges. Click a group to see its members and inheritance.</p>
+<section>
+<h2>{{icon "graph"}}{{t "admin.graph"}}</h2>
+<p class="muted">{{n "admin.graph_groups" .GroupCount}}, {{n "admin.graph_edges" .EdgeCount}}. {{t "admin.graph_hint"}}</p>
 <div class="graph-wrap">
   {{.SVG}}
 </div>
@@ -23,11 +26,12 @@
 <div id="group-detail" class="group-detail" hidden>
   <div class="group-detail-header">
     <h3 id="gd-name"></h3>
-    <span id="gd-mfa-badge" class="badge-mfa" hidden>{{icon "shield"}}Requires MFA</span>
-    <button type="button" class="btn secondary small" id="gd-close">{{icon "close"}}Close</button>
+    <span id="gd-mfa-badge" class="badge-mfa" hidden>{{icon "shield"}}{{t "admin.requires_mfa"}}</span>
+    <button type="button" class="btn secondary small" id="gd-close">{{icon "close"}}{{t "admin.close"}}</button>
   </div>
   <div id="gd-body"></div>
 </div>
+</section>
 
 <script>
 (function () {
@@ -74,7 +78,7 @@
   }
 
   function listOrNone(items, render) {
-    if (!items || items.length === 0) return '<p class="muted">None.</p>';
+    if (!items || items.length === 0) return '<p class="muted">' + esc({{t "admin.none"}}) + '</p>';
     return '<ul class="gd-list">' + items.map(render).join('') + '</ul>';
   }
 
@@ -92,13 +96,13 @@
     mfaBadge.hidden = !d.requireMFA;
 
     var html = '';
-    html += '<h4>Belongs to (' + d.flattenedMemberOf.length + ')</h4>';
+    html += '<h4>' + esc({{t "admin.belongs_to"}}) + ' (' + d.flattenedMemberOf.length + ')</h4>';
     html += listOrNone(d.flattenedMemberOf, function (e) { return memberRow(e, true); });
 
-    html += '<h4>Subgroups (' + d.subgroups.length + ')</h4>';
+    html += '<h4>' + esc({{t "admin.subgroups"}}) + ' (' + d.subgroups.length + ')</h4>';
     html += listOrNone(d.subgroups, function (e) { return memberRow(e, true); });
 
-    html += '<h4>Users (' + d.users.length + ')</h4>';
+    html += '<h4>' + esc({{t "admin.users"}}) + ' (' + d.users.length + ')</h4>';
     html += listOrNone(d.users, function (e) { return memberRow(e, false); });
 
     body.innerHTML = html;

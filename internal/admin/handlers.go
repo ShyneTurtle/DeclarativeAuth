@@ -7,38 +7,28 @@ package admin
 
 import (
 	"embed"
-	"html/template"
 	"log/slog"
 	"net/http"
 
 	"declarativeauth/internal/appshell"
-	"declarativeauth/internal/buildinfo"
 	"declarativeauth/internal/identity"
 	"declarativeauth/internal/mail"
-	"declarativeauth/internal/uiicons"
 	"declarativeauth/internal/web"
 )
 
 //go:embed templates
 var templatesFS embed.FS
 
-// mustParse parses page against the shared app shell (internal/appshell),
-// the same one internal/web uses for the account page -- see that
-// package's mustParseShell and shell.html's own doc comment.
-func mustParse(page string) *template.Template {
-	funcs := template.FuncMap{
-		"version": func() string { return buildinfo.Version },
-	}
-	for k, v := range uiicons.FuncMap() {
-		funcs[k] = v
-	}
-	tmpl := template.Must(template.New("shell.html").Funcs(funcs).ParseFS(appshell.FS, "shell.html"))
-	return template.Must(tmpl.ParseFS(templatesFS, "templates/"+page))
+// mustParse parses page against the shared app shell, the same one
+// internal/web uses for the account page.
+func mustParse(page string) *appshell.Page {
+	return appshell.MustParse(appshell.FS, "shell.html", templatesFS, "templates/"+page)
 }
 
 var (
 	adminHomeTmpl    = mustParse("admin_home.html")
 	configEditorTmpl = mustParse("config_editor.html")
+	forbiddenTmpl    = mustParse("forbidden.html")
 )
 
 type pageData struct {
@@ -49,7 +39,7 @@ type pageData struct {
 	// section) or "config". The "My account" tab is never active from
 	// within the admin package -- it always points back to the web app.
 	Active string
-	// IsAdmin is always true -- every /admin page is reached only via
+	// IsAdmin is true on every page but the refusal one -- they are reached only via
 	// Handlers.gate, which already requires admin-group membership -- but
 	// shell.html (shared with the account page, where this varies per
 	// viewer) reads it unconditionally, so it still needs to be set here.
@@ -65,6 +55,7 @@ func newPageData(title, active string, configEditorEnabled bool) pageData {
 
 // Handlers wires the /admin/* surface.
 type Handlers struct {
+	UI                  *appshell.UI
 	Snapshot            func() *identity.Snapshot
 	CurrentUser         web.CurrentUserFunc
 	AdminGroup          string
@@ -110,15 +101,10 @@ func (h *Handlers) gate(next func(w http.ResponseWriter, r *http.Request, userna
 			return
 		}
 		if !h.Snapshot().IsMemberOf(username, h.AdminGroup) {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte("forbidden: not a member of the admin group"))
+			// IsAdmin stays false, so the shell shows no admin tabs.
+			h.UI.RenderStatus(w, r, http.StatusForbidden, forbiddenTmpl, pageData{Title: h.UI.T(r, "admin.forbidden_title")})
 			return
 		}
 		next(w, r, username)
 	}
-}
-
-func render(w http.ResponseWriter, tmpl *template.Template, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = tmpl.ExecuteTemplate(w, "layout", data)
 }
