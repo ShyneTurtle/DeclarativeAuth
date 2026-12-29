@@ -4,8 +4,10 @@
 <form method="post" action="/login">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="return_to" value="{{.ReturnTo}}">
+  {{/* "webauthn" is what lets browsers and password managers list passkeys
+       in this field's autofill, see startAutofill in webauthn.js. */}}
   <label>{{t "login.username"}}
-    <input type="text" name="username" autocomplete="username" required autofocus value="{{.Username}}">
+    <input type="text" name="username" autocomplete="username{{if .PasskeysEnabled}} webauthn{{end}}" required autofocus value="{{.Username}}">
   </label>
   <label>{{t "login.password"}}
     <input type="password" name="password" autocomplete="current-password" required>
@@ -26,6 +28,7 @@
   DeclarativeAuthPasskeys.initLogin({
     container: document.getElementById('passkey-alternative'),
     button: document.getElementById('passkey-login'),
+    field: document.querySelector('input[name="username"]'),
     status: document.getElementById('passkey-status'),
     returnTo: {{.ReturnTo}}
   });

@@ -32,7 +32,8 @@ This is a lightweight & secure alternative to hard to heavy (authentik), hard to
 - **Declarative identity**: YAML, hot-reloaded, with recursive group
   inheritance (diamond-safe, cycle-detected).
 - **Single static binary**, ~27MB container image, a few MB of RSS at idle.
-- **Passkey (WebAuthn) support**
+- **Passkey (WebAuthn) support**, including autofill: browsers and password
+  managers suggest passkeys right in the username field.
 - **Your branding**: name, logo and favicon, see [Branding and languages](#branding-and-languages).
 - **Translated** pages and emails (English, French).
 - **Username or email, interchangeably**, both resolve to the same account.

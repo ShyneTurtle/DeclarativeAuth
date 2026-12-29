@@ -53,10 +53,16 @@ window.DeclarativeAuthPasskeys = (function () {
   }
 
   // encodeCredential converts the browser's PublicKeyCredential result back
-  // into the plain JSON object the server expects.
+  // into the plain JSON object the server expects. The native toJSON throws
+  // on the look-alike objects some password-manager extensions return, hence
+  // the manual conversion as a fallback.
   function encodeCredential(credential) {
     if (typeof credential.toJSON === "function") {
-      return credential.toJSON();
+      try {
+        return credential.toJSON();
+      } catch (e) {
+        // fall through
+      }
     }
     var response = credential.response;
     var out = {
@@ -105,11 +111,32 @@ window.DeclarativeAuthPasskeys = (function () {
     return t(fallbackKey);
   }
 
+  // The server remembers one ceremony per browser (in a cookie), so starting
+  // one replaces whatever another tab had started. The marker lets a tab
+  // notice that; see outdated in initLogin.
+  var CEREMONY_KEY = "da_passkey_ceremony";
+  var ceremony = "";
+
   function startCeremony(url, init, errorKey) {
     return fetch(url, init).then(function (resp) {
       if (!resp.ok) throw userError(errorKey);
+      ceremony = Date.now() + "-" + Math.random();
+      try {
+        localStorage.setItem(CEREMONY_KEY, ceremony);
+      } catch (e) {
+        // Storage disabled: only the several-tabs case is affected.
+      }
       return resp.json();
     });
+  }
+
+  function ceremonyReplaced() {
+    if (!ceremony) return false; // our first one is still starting
+    try {
+      return localStorage.getItem(CEREMONY_KEY) !== ceremony;
+    } catch (e) {
+      return false;
+    }
   }
 
   function register(csrfToken, statusEl, onDone) {
@@ -138,9 +165,15 @@ window.DeclarativeAuthPasskeys = (function () {
       });
   }
 
-  function getAssertion() {
-    return startCeremony("/webauthn/login/start", { method: "POST" }, "js.passkey.login_failed").then(function (options) {
-      return navigator.credentials.get({ publicKey: decodeRequestOptions(options.publicKey) });
+  // getAssertion asks for any passkey of this site. extra carries the
+  // navigator.credentials.get options that differ between button and autofill.
+  function getAssertion(extra) {
+    return startCeremony("/webauthn/login/start", { method: "POST", signal: extra.signal }, "js.passkey.login_failed").then(function (options) {
+      return navigator.credentials.get(Object.assign({ publicKey: decodeRequestOptions(options.publicKey) }, extra));
+    }).then(function (credential) {
+      // Bitwarden answers with null when its prompt is dismissed.
+      if (!credential) throw new DOMException("no passkey picked", "NotAllowedError");
+      return credential;
     });
   }
 
@@ -159,20 +192,89 @@ window.DeclarativeAuthPasskeys = (function () {
       });
   }
 
-  // opts: {container, button, status, returnTo}
+  // Shorter than the server's login ceremony lifetime (webauthnLoginTTL).
+  var CEREMONY_REFRESH_MS = 55 * 60 * 1000;
+
+  // initLogin sets up both ways to log in with a passkey: the button, and
+  // autofill ("conditional mediation"), where the request waits in the
+  // background and passkeys are suggested in the username field, whose
+  // autocomplete attribute must include "webauthn".
+  // opts: {container, button, field, status, returnTo}
   function initLogin(opts) {
     if (!supported()) return;
+    var waiting = null; // AbortController of the background autofill request
+    var armedAt = 0;
+    var busy = false; // a passkey was picked, or the button's prompt is open
+
+    function stopAutofill() {
+      if (waiting) waiting.abort();
+      waiting = null;
+    }
+
+    // Some browsers and password managers answer the autofill request with a
+    // visible prompt. So once a request has ended, for whatever reason, only
+    // the user clicking the field may start another: doing it automatically
+    // brings the prompt back every time it is closed.
+    function armAutofill() {
+      stopAutofill();
+      var controller = new AbortController();
+      waiting = controller;
+      armedAt = Date.now();
+      getAssertion({ mediation: "conditional", signal: controller.signal })
+        .then(function (credential) {
+          if (controller.signal.aborted) return;
+          busy = true;
+          setStatus(opts.status, "", false);
+          return finishLogin(credential, opts.returnTo);
+        })
+        .catch(function (err) {
+          if (controller.signal.aborted) return; // replaced or stopped by us
+          waiting = null;
+          if (busy) setStatus(opts.status, describe(err, "js.passkey.login_failed"), true);
+          busy = false;
+        });
+    }
+
+    function outdated() {
+      return ceremonyReplaced() || Date.now() - armedAt > CEREMONY_REFRESH_MS;
+    }
+
+    function startAutofill() {
+      // Electron (VS Code's integrated browser, desktop apps) has no passkey
+      // suggestions and opens the system's passkey dialog instead.
+      if (/\bElectron\//.test(navigator.userAgent)) return;
+      if (!PublicKeyCredential.isConditionalMediationAvailable) return;
+      PublicKeyCredential.isConditionalMediationAvailable().then(function (available) {
+        if (!available) return;
+        if (!busy) armAutofill();
+        // Not "focus": that also fires when a closing prompt gives the focus back.
+        opts.field.addEventListener("click", function () {
+          if (!busy && (!waiting || outdated())) armAutofill();
+        });
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden && !busy && waiting && outdated()) armAutofill();
+        });
+      });
+    }
+
     opts.container.hidden = false;
     opts.button.addEventListener("click", function () {
+      if (busy) return;
+      // Only one request can be pending at a time.
+      stopAutofill();
+      busy = true;
       setStatus(opts.status, t("js.passkey.use_prompt"), false);
-      getAssertion()
+      getAssertion({})
         .then(function (credential) {
           return finishLogin(credential, opts.returnTo);
         })
         .catch(function (err) {
+          busy = false;
           setStatus(opts.status, describe(err, "js.passkey.login_failed"), true);
         });
     });
+
+    startAutofill();
   }
 
   function initRegisterButton(button, statusEl, csrfToken) {

@@ -43,11 +43,11 @@ func TestLoginPage_BrandAndLanguage(t *testing.T) {
 	}
 }
 
-func TestLoginPage_PasskeysOnlyWhenEnabled(t *testing.T) {
+func TestLoginPage_PasskeyAutofillOnlyWhenEnabled(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/login", nil)
 	on := renderLogin(t, nil, r, loginPageData{PasskeysEnabled: true})
-	if !strings.Contains(on, "initLogin(") {
-		t.Errorf("passkey login not set up:\n%s", on)
+	if !strings.Contains(on, `autocomplete="username webauthn"`) || !strings.Contains(on, "initLogin(") {
+		t.Errorf("passkey autofill not set up:\n%s", on)
 	}
 	off := renderLogin(t, nil, r, loginPageData{})
 	if strings.Contains(off, "webauthn") {
