@@ -8,6 +8,8 @@ package mail
 import (
 	"crypto/tls"
 	"fmt"
+	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/smtp"
 	"strconv"
@@ -164,17 +166,27 @@ func buildMIME(from, to, subject, textBody, htmlBody string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", from)
 	fmt.Fprintf(&b, "To: %s\r\n", to)
-	fmt.Fprintf(&b, "Subject: %s\r\n", subject)
+	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", subject))
 	fmt.Fprintf(&b, "MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&b, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", boundary)
 
 	fmt.Fprintf(&b, "--%s\r\n", boundary)
-	fmt.Fprintf(&b, "Content-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n\r\n", textBody)
+	writePart(&b, "text/plain", textBody)
 
 	if htmlBody != "" {
 		fmt.Fprintf(&b, "--%s\r\n", boundary)
-		fmt.Fprintf(&b, "Content-Type: text/html; charset=utf-8\r\n\r\n%s\r\n\r\n", htmlBody)
+		writePart(&b, "text/html", htmlBody)
 	}
 	fmt.Fprintf(&b, "--%s--\r\n", boundary)
 	return b.String()
+}
+
+// writePart writes one body part. Quoted-printable keeps accented text intact
+// through relays that only accept 7-bit mail.
+func writePart(b *strings.Builder, contentType, body string) {
+	fmt.Fprintf(b, "Content-Type: %s; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", contentType)
+	w := quotedprintable.NewWriter(b)
+	_, _ = w.Write([]byte(body))
+	_ = w.Close()
+	b.WriteString("\r\n\r\n")
 }
