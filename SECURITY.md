@@ -10,7 +10,8 @@ Dependabot tracks the vulnerabilities of dependencies, and CI runs `govulncheck`
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.0.x   | :white_check_mark: |
+| 1.x.x   | :white_check_mark: |
+| 0.x.x   | :x:                |
 
 ## Reporting a Vulnerability
 
