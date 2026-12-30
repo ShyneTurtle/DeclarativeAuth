@@ -1,0 +1,11 @@
+# Nothing here is needed to build the image, and local .env files hold secrets.
+.git
+.github
+.claude
+.vscode
+.idea
+**/.env
+deploy
+examples
+test
+*.md

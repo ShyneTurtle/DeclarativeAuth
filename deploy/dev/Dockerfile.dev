@@ -1,4 +1,4 @@
-FROM golang:1.25-bookworm
+FROM golang:1.27-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ldap-utils \
@@ -7,6 +7,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN go install honnef.co/go/tools/cmd/staticcheck@latest \
-    && go install github.com/pressly/goose/v3/cmd/goose@latest
+    && go install golang.org/x/vuln/cmd/govulncheck@latest
 
 WORKDIR /workspace
