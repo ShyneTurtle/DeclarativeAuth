@@ -29,6 +29,9 @@ data:
   # Default: 5s
   # DECLARATIVEAUTH_DATABASE_CONNECT_TIMEOUT: 5s
 
+  # Default: 0 (kept forever), how long the audit log is kept.
+  # DECLARATIVEAUTH_AUDIT_RETENTION: 8760h
+
   # ---- LDAP ----------------------------------------------------------------------
   # Required: the LDAP base domain name (DN), where the directory entries are located.
   DECLARATIVEAUTH_LDAP_BASE_DN: "dc=example,dc=com"
@@ -37,10 +40,10 @@ data:
 
   # Uncomment to also run a plaintext LDAP listener (e.g. for in-cluster
   # clients behind their own mTLS/service-mesh encryption).
-  # DECLARATIVEAUTH_LDAP_LISTEN_ADDR: "0.0.0.0:389"
+  # DECLARATIVEAUTH_LDAP_LISTEN_ADDR: "0.0.0.0:1389"
 
   # Comment to disable the secure LDAP listener (LDAPS, TLS-terminating).
-  DECLARATIVEAUTH_LDAP_SECURE_LISTEN_ADDR: "0.0.0.0:636"
+  DECLARATIVEAUTH_LDAP_SECURE_LISTEN_ADDR: "0.0.0.0:1636" # 636 on the Service
   # Optional per-listener cert/key path. If unset, falls back to the shared
   # DECLARATIVEAUTH_TLS_CERT_FILE/KEY_FILE below.
   # DECLARATIVEAUTH_LDAP_TLS_CERT_FILE: ""
@@ -75,11 +78,15 @@ data:
   # Default: false, uncomment to skip TLS certificate verification (self-signed certs).
   # DECLARATIVEAUTH_SMTP_INSECURE_SKIP_VERIFY: "true"
 
+  # Default: true, except for a relay on this machine or whose name has no dot.
+  # Refuses to send through a relay that offers no encryption.
+  # DECLARATIVEAUTH_SMTP_REQUIRE_TLS: "false"
+
   # Optional; leave unset if the relay doesn't require auth.
   DECLARATIVEAUTH_SMTP_USERNAME: "notifications@example.com"
   # DECLARATIVEAUTH_SMTP_PASSWORD lives in secret-example.yaml, not here.
 
-  # Optional "from" address. If unset, the SMTP server's default is used.
+  # Optional "from" address. Default: no-reply@ the host of the issuer.
   DECLARATIVEAUTH_SMTP_FROM: "DeclarativeAuth <notifications@example.com>"
   # Optional HELO/EHLO domain. If unset, localhost is used.
   # DECLARATIVEAUTH_SMTP_HELO_DOMAIN: ""
@@ -87,7 +94,7 @@ data:
   # DECLARATIVEAUTH_SMTP_TIMEOUT: 10s
 
   # ---- Metrics -----------------------------------------------------------------
-  # Uncomment to enable Prometheus metrics.
+  # Comment to disable Prometheus metrics.
   DECLARATIVEAUTH_METRICS_LISTEN_ADDR: "0.0.0.0:9090"
 
   # ---- Declarative identity ------------------------------------------------------

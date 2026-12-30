@@ -1,5 +1,6 @@
 # Throwaway demo stack - plaintext listeners, mailcatcher instead of a real
-# SMTP relay, no data persistence.
+# SMTP relay, no data persistence. Only reachable from this computer, as its
+# passwords are public.
 services:
   declarativeauth:
     build:
@@ -8,14 +9,28 @@ services:
     env_file:
       - .env.example
     ports:
-      - "1389:389"
-      - "8080:8080"
-      - "9090:9090"
+      - "127.0.0.1:1389:389"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
     volumes:
-      - ../../examples/identity:/etc/declarativeauth/identity:ro
+      - identity:/etc/declarativeauth/identity
     depends_on:
-      - postgres
-      - mailcatcher
+      identity:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      mailcatcher:
+        condition: service_started
+
+  # Gives the config editor in /admin a copy of examples/identity to play with,
+  # owned by the user the server runs as. Each `up` starts over from the examples.
+  identity:
+    image: postgres:16-alpine # any image with a shell; this one is needed anyway
+    entrypoint: ["sh", "-c", "rm -rf /to/* && cp -r /from/. /to && chown -R 65532:65532 /to"]
+    network_mode: none
+    volumes:
+      - ../../examples/identity:/from:ro
+      - identity:/to
 
   postgres:
     image: postgres:16-alpine
@@ -23,11 +38,19 @@ services:
       - POSTGRES_USER=declarativeauth
       - POSTGRES_PASSWORD=declarativeauth
       - POSTGRES_DB=declarativeauth
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U declarativeauth"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
 
   mailcatcher:
     image: sj26/mailcatcher
     ports:
-      - "1080:1080"
-      - "1025:1025"
+      - "127.0.0.1:1080:1080"
+      - "127.0.0.1:1025:1025"
+
+volumes:
+  identity:

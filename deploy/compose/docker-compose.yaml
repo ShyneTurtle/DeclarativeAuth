@@ -12,6 +12,14 @@ services:
   declarativeauth:
     image: ghcr.io/shyneturtle/declarativeauth:latest
     restart: unless-stopped
+    # Runs as the image's own unprivileged user, 65532, which is nobody on your
+    # machine. To let the config editor in /admin save your files, which stay
+    # yours, give that user's group access to them:
+    #   sudo chgrp -R 65532 identity && sudo chmod -R g+w identity
+    # It also has to be able to read the private key in ./tls, if you use one.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     env_file:
       - .env
     ports:
@@ -28,13 +36,21 @@ services:
       # See DECLARATIVEAUTH_TLS_CERT_FILE/_KEY_FILE in .env.example.
       - ./tls:/etc/declarativeauth/tls:ro
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
-    env_file:
-      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and edit it first}
+      POSTGRES_DB: ${POSTGRES_DB}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     volumes:
       - postgres-data:/var/lib/postgresql/data
 

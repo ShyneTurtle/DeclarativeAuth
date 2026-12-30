@@ -1,8 +1,8 @@
 # Example ConfigMap holding the declarative users.yaml/groups.yaml, mounted
 # as a volume (not env vars, since env vars can't hot-reload). Edit this
 # ConfigMap (or better, manage it via GitOps) to change identity/authorization
-# — DeclarativeAuth picks up changes via its fsnotify-based watcher once
-# kubelet has synced the updated ConfigMap to the pod's mounted volume.
+# — DeclarativeAuth picks up changes within a second or so of kubelet
+# syncing the updated ConfigMap to the pod's mounted volume (up to a minute).
 apiVersion: v1
 kind: ConfigMap
 metadata:

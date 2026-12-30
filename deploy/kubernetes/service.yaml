@@ -10,7 +10,7 @@ spec:
       port: 636
       targetPort: ldaps
     - name: https
-      port: 8443
+      port: 443 # as in DECLARATIVEAUTH_OIDC_ISSUER, which has no port
       targetPort: https
 ---
 # Metrics kept ClusterIP-only, scraped in-cluster by Prometheus.

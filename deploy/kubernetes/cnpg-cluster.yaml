@@ -1,7 +1,8 @@
 # Example CloudNativePG Cluster resource. Requires the CNPG operator
 # installed in the cluster. Produces the `declarativeauth-db-rw` service
 # (read-write primary routing) that DECLARATIVEAUTH_DATABASE_DSN (see
-# secret-example.yaml) targets.
+# secret-example.yaml) targets, and the `declarativeauth-db-ca` Secret whose
+# certificate deployment.yaml mounts to verify the database's.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:

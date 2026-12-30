@@ -1,6 +1,6 @@
 # Example cert-manager Certificate producing the Secret DeclarativeAuth
 # mounts at /etc/declarativeauth/tls for both HTTPS (OIDC/web) and LDAPS,
-# since both share one certificate pair by default (Section 9b of the plan).
+# since both share one certificate pair by default.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
