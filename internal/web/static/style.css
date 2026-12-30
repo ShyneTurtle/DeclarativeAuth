@@ -32,7 +32,9 @@
      text-on-dark but fails contrast as a fill behind white button text. */
   --error-button-bg: var(--error);
   --success: #15803d;
-  --success-soft: #f0fdf4;
+  --success-soft: #dcfce7;
+  --warning: #92400e;
+  --warning-soft: #fef3c7;
   --meter-track: #e5e7eb;
   /* Password-strength meter scale (weakest to strongest); read from JS via
      getComputedStyle instead of a second hardcoded copy -- see strength.js. */
@@ -55,6 +57,8 @@
      redefined in the dark-mode block below -- see the "not aliased"
      comment further down for the same pattern with --button-bg. */
   --switch-thumb: #fff;
+  --switch-on: var(--button-bg);
+  --switch-off: #9ca3af;
 
   --radius: 10px;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.08);
@@ -84,7 +88,11 @@
     --error-soft: #2a1618;
     --error-button-bg: #dc2626;
     --success: #4ade80;
-    --success-soft: #142218;
+    --success-soft: #10361f;
+    --warning: #fbbf24;
+    --warning-soft: #3a2a0a;
+    --switch-on: var(--button-bg-hover);
+    --switch-off: #565c73;
     --meter-track: #2a2d3a;
     --meter-weak: var(--error);
     --meter-fair: #f59e0b;
@@ -113,7 +121,7 @@ body {
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1 { font-size: 1.35rem; line-height: 1.3; margin: 0; }
-h2 { display: flex; align-items: center; gap: 0.5rem; font-size: 1.05rem; margin: 0 0 0.35rem; }
+h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 1.05rem; margin: 0 0 0.35rem; }
 h2 svg { color: var(--muted); flex: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 p { line-height: 1.5; }
@@ -190,16 +198,16 @@ textarea { font-family: ui-monospace, "SF Mono", Consolas, monospace; min-height
 /* Toggle switch -- a <button type=submit> styled as an on/off slider
    rather than a real checkbox, since flipping it always means submitting
    a form to the server (see home.html's MFA toggle); .on/.off just pick
-   which side the thumb sits on and whether the track is accent-colored. */
+   which side the thumb sits on and whether the track is colored. */
 .switch { background: none; border: none; padding: 0; gap: 0.6rem; font-weight: 400; color: var(--text); }
 .switch:hover { background: none; }
-.switch-track { position: relative; width: 38px; height: 22px; border-radius: 999px; background: var(--border); flex: none; transition: background 0.15s ease; }
-.switch.on .switch-track { background: var(--accent); }
+.switch-track { position: relative; width: 38px; height: 22px; border-radius: 999px; background: var(--switch-off); flex: none; transition: background 0.15s ease; }
+.switch.on .switch-track { background: var(--switch-on); }
 .switch-thumb { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--switch-thumb); box-shadow: var(--shadow); transition: left 0.15s ease; }
 .switch.on .switch-thumb { left: 18px; }
 /* Locked "on" by policy rather than the user's own choice -- still shows
-   the real (on) state instead of hiding the control, but it's inert. */
-.switch:disabled { cursor: not-allowed; opacity: 0.75; }
+   the real (on) state in full color, since faded reads as off. */
+.switch:disabled { cursor: not-allowed; }
 
 /* Two form elements sharing one row: the field grows, the button/action
    next to it hugs its own content instead of stretching full-width like a
@@ -276,6 +284,12 @@ table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid var(--border); }
 th { color: var(--muted); font-weight: 500; }
 .row-action { text-align: right; white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.6rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.badge-on { background: var(--success-soft); color: var(--success); }
+.badge-off { background: var(--error-soft); color: var(--error); }
+.badge-warn { background: var(--warning-soft); color: var(--warning); }
+.badge-none { background: var(--meter-track); color: var(--text); }
+.badge svg { width: 13px; height: 13px; color: inherit; stroke-width: 2.5; }
 
 .strength-meter { height: 6px; background: var(--meter-track); border-radius: 3px; margin-top: -0.5rem; margin-bottom: 0.25rem; overflow: hidden; }
 .strength-meter-bar { height: 100%; width: 0; background: var(--meter-track); transition: width 0.15s ease, background 0.15s ease; }

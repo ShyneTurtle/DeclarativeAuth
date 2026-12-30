@@ -9,8 +9,10 @@
 <section>
   <div class="mfa-row">
     <div>
-      <h2 id="mfa-heading">{{icon "shield"}}{{t "account.mfa"}}</h2>
-      <p class="muted">{{if .MFARequired}}{{t "account.mfa_required"}}{{else if .MFASelfEnabled}}{{t "account.mfa_on"}}{{else}}{{t "account.mfa_off"}}{{end}}</p>
+      <h2>{{icon "shield"}}<span id="mfa-heading">{{t "account.mfa"}}</span>
+        {{if or .MFARequired .MFASelfEnabled}}<span class="badge badge-on">{{icon "check"}}{{t "account.mfa_on"}}</span>{{else}}<span class="badge badge-warn">{{icon "warning"}}{{t "account.mfa_off"}}</span>{{end}}
+      </h2>
+      <p class="muted">{{if .MFARequired}}{{t "account.mfa_policy_hint"}}{{else}}{{t "account.mfa_intro"}}{{end}}</p>
     </div>
     <button type="submit" form="mfa-form" class="switch {{if or .MFARequired .MFASelfEnabled}}on{{else}}off{{end}}"
       aria-labelledby="mfa-heading" aria-pressed="{{if or .MFARequired .MFASelfEnabled}}true{{else}}false{{end}}"
@@ -26,7 +28,9 @@
 
 {{if .TOTPEnabled}}
 <section>
-  <h2>{{icon "phone"}}{{t "account.totp"}}</h2>
+  <h2>{{icon "phone"}}{{t "account.totp"}}
+    {{if .TOTPEnrolled}}<span class="badge badge-on">{{icon "check"}}{{t "account.totp_on"}}</span>{{else}}<span class="badge badge-none">{{t "account.totp_off"}}</span>{{end}}
+  </h2>
   <p class="muted">{{if .TOTPEnrolled}}{{t "account.totp_enrolled"}}{{else}}{{t "account.totp_missing"}}{{end}}</p>
   <div class="button-row">
     <form method="post" action="/account/totp/setup">
