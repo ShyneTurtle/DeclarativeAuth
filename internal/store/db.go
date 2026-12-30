@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -27,6 +28,7 @@ func Open(ctx context.Context, dsn string, maxConns int32, connectTimeout time.D
 		connectTimeout = 5 * time.Second
 	}
 	cfg.ConnConfig.ConnectTimeout = connectTimeout
+	cfg.BeforeConnect = reloadCertificates(dsn)
 
 	var pool *pgxpool.Pool
 	var lastErr error
@@ -52,4 +54,18 @@ func Open(ctx context.Context, dsn string, maxConns int32, connectTimeout time.D
 		}
 	}
 	return nil, fmt.Errorf("connecting to postgres after retries: %w", lastErr)
+}
+
+// reloadCertificates has every new connection use the certificate files named in
+// dsn (sslrootcert, sslcert, sslkey) as they are now. They are otherwise only
+// read once, while CloudNativePG for one replaces its CA every three months.
+func reloadCertificates(dsn string) func(context.Context, *pgx.ConnConfig) error {
+	return func(_ context.Context, conn *pgx.ConnConfig) error {
+		// On error, a file being replaced for instance, the ones read at
+		// startup may still do.
+		if cfg, err := pgxpool.ParseConfig(dsn); err == nil {
+			conn.TLSConfig, conn.Fallbacks = cfg.ConnConfig.TLSConfig, cfg.ConnConfig.Fallbacks
+		}
+		return nil
+	}
 }
