@@ -42,13 +42,3 @@ func (s *RevokedTokenStore) IsRevoked(ctx context.Context, jti string) (bool, er
 	}
 	return time.Now().Before(expiresAt), nil
 }
-
-// DeleteExpired removes denylist rows past their expiry, called
-// periodically so the table doesn't grow unbounded.
-func (s *RevokedTokenStore) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := s.Pool.Exec(ctx, `DELETE FROM oidc_revoked_tokens WHERE expires_at < now()`)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
-}

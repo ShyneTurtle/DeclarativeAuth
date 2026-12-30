@@ -45,10 +45,14 @@ func (k SigningKey) SigningMethod() jwt.SigningMethod {
 func (k SigningKey) JWK() (map[string]any, error) {
 	switch pub := k.Signer.Public().(type) {
 	case *ecdsa.PublicKey:
+		point, err := pub.Bytes() // 0x04, then X and Y, 32 bytes each
+		if err != nil {
+			return nil, err
+		}
 		return map[string]any{
 			"kty": "EC", "crv": "P-256", "kid": k.Kid, "use": "sig", "alg": "ES256",
-			"x": base64.RawURLEncoding.EncodeToString(bigIntToBytes(pub.X, 32)),
-			"y": base64.RawURLEncoding.EncodeToString(bigIntToBytes(pub.Y, 32)),
+			"x": base64.RawURLEncoding.EncodeToString(point[1:33]),
+			"y": base64.RawURLEncoding.EncodeToString(point[33:]),
 		}, nil
 	case *rsa.PublicKey:
 		return map[string]any{
@@ -59,18 +63,6 @@ func (k SigningKey) JWK() (map[string]any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported public key type %T", pub)
 	}
-}
-
-// bigIntToBytes left-pads a big.Int's bytes to a fixed width, required by the
-// JWK spec for EC coordinates (P-256 coordinates must be exactly 32 bytes).
-func bigIntToBytes(i *big.Int, size int) []byte {
-	b := i.Bytes()
-	if len(b) >= size {
-		return b
-	}
-	out := make([]byte, size)
-	copy(out[size-len(b):], b)
-	return out
 }
 
 // generateKey creates a fresh signing key for algorithm ("ES256" or
@@ -137,9 +129,10 @@ func newDBKey(algorithm string) (store.OIDCSigningKey, error) {
 type KeyStore struct {
 	db *store.OIDCKeyStore
 
-	mu      sync.RWMutex
-	current SigningKey
-	active  map[string]SigningKey
+	mu        sync.RWMutex
+	current   SigningKey
+	active    map[string]SigningKey
+	refreshed time.Time
 }
 
 // NewKeyStore loads the signing key set for pool, bootstrapping it (and
@@ -179,6 +172,7 @@ func (ks *KeyStore) Refresh(ctx context.Context) error {
 	ks.mu.Lock()
 	ks.active = active
 	ks.current = current
+	ks.refreshed = time.Now()
 	ks.mu.Unlock()
 	return nil
 }
@@ -210,6 +204,17 @@ func (ks *KeyStore) Current() SigningKey {
 // direct database read on a cache miss (e.g. a key another replica just
 // rotated in). Reports false for an unknown, or expired-past-overlap, kid.
 func (ks *KeyStore) Lookup(ctx context.Context, kid string) (SigningKey, bool) {
+	return ks.lookup(ctx, kid, false)
+}
+
+// LookupRetired is Lookup that also accepts retired keys, for the one use
+// where an old signature still means something: an ID token presented as a
+// logout hint.
+func (ks *KeyStore) LookupRetired(ctx context.Context, kid string) (SigningKey, bool) {
+	return ks.lookup(ctx, kid, true)
+}
+
+func (ks *KeyStore) lookup(ctx context.Context, kid string, retired bool) (SigningKey, bool) {
 	ks.mu.RLock()
 	k, ok := ks.active[kid]
 	ks.mu.RUnlock()
@@ -221,7 +226,7 @@ func (ks *KeyStore) Lookup(ctx context.Context, kid string) (SigningKey, bool) {
 	if err != nil {
 		return SigningKey{}, false
 	}
-	if dk.RetireAt != nil && time.Now().After(*dk.RetireAt) {
+	if !retired && dk.RetireAt != nil && time.Now().After(*dk.RetireAt) {
 		return SigningKey{}, false
 	}
 	parsed, err := parseKey(dk.Kid, dk.Algorithm, dk.PrivateKeyPEM)
@@ -231,8 +236,19 @@ func (ks *KeyStore) Lookup(ctx context.Context, kid string) (SigningKey, bool) {
 	return parsed, true
 }
 
+// jwksMaxAge is how old the cached key set may be when published. Another
+// replica may have just rotated the key and be signing with it already.
+const jwksMaxAge = 5 * time.Second
+
 // JWKS renders every active key as a JSON Web Key, for the JWKS endpoint.
-func (ks *KeyStore) JWKS() ([]map[string]any, error) {
+func (ks *KeyStore) JWKS(ctx context.Context) ([]map[string]any, error) {
+	ks.mu.RLock()
+	stale := time.Since(ks.refreshed) > jwksMaxAge
+	ks.mu.RUnlock()
+	if stale {
+		// With the database down, the cached keys are the best answer.
+		_ = ks.Refresh(ctx)
+	}
 	ks.mu.RLock()
 	keys := make([]SigningKey, 0, len(ks.active))
 	for _, k := range ks.active {

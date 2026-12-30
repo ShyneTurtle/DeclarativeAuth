@@ -8,10 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,22 +44,32 @@ type Provider struct {
 	// OIDC's auth_time), used to honor the authorize request's max_age.
 	CurrentUserWithAuthTime func(r *http.Request) (username string, authTime time.Time, ok bool)
 	Logger                  *slog.Logger
-	// RateLimiter throttles /token by client_id and source IP (nil disables
-	// throttling entirely). Shares the same persisted backoff mechanism as
-	// login/password-reset -- see auth.RateLimiter -- so client-secret
-	// guessing and authorization-code/refresh-token brute-forcing can't run
-	// unthrottled the way they could before.
+	// RateLimiter throttles client-secret guessing (nil disables throttling),
+	// with the same persisted backoff mechanism as login -- see
+	// auth.RateLimiter. Rejected codes and refresh tokens don't count: they
+	// are far too long to guess, and anyone can make a client submit bad
+	// ones, which would lock out that client.
 	RateLimiter    *auth.RateLimiter
 	TrustedProxies *auth.TrustedProxies
-	// Logout clears the caller's web session cookie/row (RP-Initiated
-	// Logout, see handleEndSession) -- typically web.SessionManager.Clear.
-	// A plain func(w, r) rather than importing the web package directly,
-	// matching how CurrentUserWithAuthTime is threaded in.
-	Logout func(w http.ResponseWriter, r *http.Request)
+	// LogoutUI clears the web session, after asking the user if need be (see
+	// handleEndSession).
+	LogoutUI LogoutUI
+}
+
+// LogoutUI is the part of the web UI that logging out involves. An interface
+// rather than an import of the web package, matching how
+// CurrentUserWithAuthTime is threaded in.
+type LogoutUI interface {
+	// Logout ends the web session of r.
+	Logout(w http.ResponseWriter, r *http.Request) error
+	// Confirmed reports whether r was submitted from the AskLogout page.
+	Confirmed(r *http.Request) bool
+	// AskLogout shows a page that posts params to action if the user agrees.
+	AskLogout(w http.ResponseWriter, r *http.Request, action string, params url.Values)
 }
 
 // NewProvider builds a Provider from server config.
-func NewProvider(cfg *config.ServerConfig, keys *KeyStore, codes *store.OIDCCodeStore, sessions *store.SessionStore, revocations *store.RevokedTokenStore, snapshot func() *identity.Snapshot, currentUserWithAuthTime func(r *http.Request) (string, time.Time, bool), logout func(w http.ResponseWriter, r *http.Request), logger *slog.Logger, rateLimiter *auth.RateLimiter, trustedProxies *auth.TrustedProxies) *Provider {
+func NewProvider(cfg *config.ServerConfig, keys *KeyStore, codes *store.OIDCCodeStore, sessions *store.SessionStore, revocations *store.RevokedTokenStore, snapshot func() *identity.Snapshot, currentUserWithAuthTime func(r *http.Request) (string, time.Time, bool), logoutUI LogoutUI, logger *slog.Logger, rateLimiter *auth.RateLimiter, trustedProxies *auth.TrustedProxies) *Provider {
 	return &Provider{
 		Issuer:                  cfg.OIDC.Issuer,
 		Keys:                    keys,
@@ -67,7 +79,7 @@ func NewProvider(cfg *config.ServerConfig, keys *KeyStore, codes *store.OIDCCode
 		RefreshTokenTTL:         cfg.OIDC.RefreshTokenTTL.Std(),
 		Snapshot:                snapshot,
 		CurrentUserWithAuthTime: currentUserWithAuthTime,
-		Logout:                  logout,
+		LogoutUI:                logoutUI,
 		Logger:                  logger,
 		RateLimiter:             rateLimiter,
 		TrustedProxies:          trustedProxies,
@@ -87,14 +99,20 @@ func (p *Provider) clientIP(r *http.Request) string {
 	return ""
 }
 
-// tokenRateLimited checks (and, if locked, responds to) the /token rate
-// limit for clientID + the request's source IP. Returns true if the
-// request was rejected (response already written) and processing must stop.
-func (p *Provider) tokenRateLimited(w http.ResponseWriter, r *http.Request, clientID string) bool {
+// limiterKey is per client and source address, so that junk requests sent in a
+// client's name from elsewhere can't lock out the real one.
+func (p *Provider) limiterKey(r *http.Request, clientID string) string {
+	return clientID + "@" + p.clientIP(r)
+}
+
+// clientRateLimited checks (and, if locked, responds to) the client
+// authentication rate limit. Returns true if the request was rejected
+// (response already written) and processing must stop.
+func (p *Provider) clientRateLimited(w http.ResponseWriter, r *http.Request, clientID string) bool {
 	if p.RateLimiter == nil {
 		return false
 	}
-	locked, err := p.RateLimiter.IsLocked(r.Context(), clientID, p.clientIP(r))
+	locked, err := p.RateLimiter.IsLocked(r.Context(), p.limiterKey(r, clientID), p.clientIP(r))
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return true
@@ -106,21 +124,16 @@ func (p *Provider) tokenRateLimited(w http.ResponseWriter, r *http.Request, clie
 	return false
 }
 
-func (p *Provider) recordTokenFailure(r *http.Request, clientID string) {
+func (p *Provider) recordClientResult(r *http.Request, clientID string, success bool) {
 	if p.RateLimiter == nil {
 		return
 	}
-	if err := p.RateLimiter.RecordFailure(r.Context(), clientID, p.clientIP(r)); err != nil && p.Logger != nil {
-		p.Logger.Error("failed to record token failure for rate limiting", "component", "oidcserver", "error", err)
+	record := p.RateLimiter.RecordFailure
+	if success {
+		record = p.RateLimiter.RecordSuccess
 	}
-}
-
-func (p *Provider) recordTokenSuccess(r *http.Request, clientID string) {
-	if p.RateLimiter == nil {
-		return
-	}
-	if err := p.RateLimiter.RecordSuccess(r.Context(), clientID, p.clientIP(r)); err != nil && p.Logger != nil {
-		p.Logger.Error("failed to record token success for rate limiting", "component", "oidcserver", "error", err)
+	if err := record(r.Context(), p.limiterKey(r, clientID), p.clientIP(r)); err != nil && p.Logger != nil {
+		p.Logger.Error("failed to record client authentication for rate limiting", "component", "oidcserver", "success", success, "error", err)
 	}
 }
 
@@ -233,6 +246,8 @@ func (p *Provider) withCORS(h http.HandlerFunc) http.HandlerFunc {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		// Tokens and personal data, in every response behind this wrapper.
+		w.Header().Set("Cache-Control", "no-store")
 		h(w, r)
 	}
 }
@@ -254,9 +269,9 @@ func (p *Provider) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"scopes_supported":                              []string{"openid", "profile", "email", "groups"},
 		"token_endpoint_auth_methods_supported":         []string{"none", "client_secret_post", "client_secret_basic"},
 		"revocation_endpoint_auth_methods_supported":    []string{"none", "client_secret_post", "client_secret_basic"},
-		"introspection_endpoint_auth_methods_supported": []string{"none", "client_secret_post", "client_secret_basic"},
+		"introspection_endpoint_auth_methods_supported": []string{"client_secret_post", "client_secret_basic"},
 		"code_challenge_methods_supported":              []string{"S256"},
-		"claims_supported":                              []string{"sub", "email", "name", "given_name", "family_name", "preferred_username", "groups"},
+		"claims_supported":                              []string{"sub", "auth_time", "email", "name", "given_name", "family_name", "preferred_username", "groups"},
 		"claims_parameter_supported":                    false,
 		"request_uri_parameter_supported":               false,
 		"require_request_uri_registration":              false,
@@ -267,7 +282,7 @@ func (p *Provider) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Provider) handleJWKS(w http.ResponseWriter, r *http.Request) {
-	keys, err := p.Keys.JWKS()
+	keys, err := p.Keys.JWKS(r.Context())
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -276,6 +291,21 @@ func (p *Provider) handleJWKS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+	case http.MethodPost:
+		// Continue as a GET: the browser doesn't send the session cookie
+		// along with a form posted from another site.
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "invalid form", http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, "/authorize?"+r.Form.Encode(), http.StatusSeeOther)
+		return
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	q := r.URL.Query()
 	clientID := q.Get("client_id")
 	redirectURI := q.Get("redirect_uri")
@@ -319,16 +349,19 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	username, authTime, authenticated := p.CurrentUserWithAuthTime(r)
 
-	// A grace window rather than a literal "every single time": prompt=login
-	// means force fresh interactive credentials, but once the user has just
-	// done that (this same round trip: /authorize -> /login -> back here),
-	// authTime is only moments old and we must let them through -- otherwise
-	// prompt=login would redirect to /login forever, since the query string
-	// (and so prompt=login itself) round-trips via return_to.
-	needsReauth := authenticated && containsToken(prompt, "login") && time.Since(authTime) > 5*time.Second
-	if authenticated && !needsReauth && maxAge != "" {
+	// Sent to /login to authenticate again, the user comes back to this same
+	// URL, prompt=login included. reauthParam, added on the way out, says when
+	// that was: a login since then is the one that was asked for.
+	reauthed := false
+	if since, err := strconv.ParseInt(q.Get(reauthParam), 10, 64); err == nil {
+		asked := time.Unix(since, 0)
+		reauthed = time.Since(asked) < reauthWindow && !authTime.Before(asked.Add(-5*time.Second)) // clocks may differ slightly
+	}
+	needsReauth := false
+	if authenticated && !reauthed {
+		needsReauth = containsToken(prompt, "login")
 		if seconds, err := strconv.Atoi(maxAge); err == nil && seconds >= 0 {
-			needsReauth = time.Since(authTime) > time.Duration(seconds)*time.Second
+			needsReauth = needsReauth || time.Since(authTime) >= time.Duration(seconds)*time.Second
 		}
 	}
 
@@ -341,8 +374,11 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 			p.redirectError(w, r, redirectURI, state, "login_required", "no active session satisfies the request without user interaction")
 			return
 		}
-		loginURL := "/login?return_to=" + url.QueryEscape(r.URL.RequestURI())
-		if containsToken(prompt, "login") {
+		q.Set(reauthParam, strconv.FormatInt(time.Now().Unix(), 10))
+		back := url.URL{Path: "/authorize", RawQuery: q.Encode()}
+		loginURL := "/login?return_to=" + url.QueryEscape(back.RequestURI())
+		if needsReauth {
+			// Without it, /login sends a signed-in user straight back here.
 			loginURL += "&prompt=login"
 		}
 		if loginHint != "" {
@@ -358,8 +394,9 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ac := store.OIDCAuthCode{
-		Code: code, ClientID: clientID, Username: username, RedirectURI: redirectURI, Scope: scope,
-		Nonce: nonce, CodeChallenge: codeChallenge, CodeChallengeMethod: codeChallengeMethod,
+		Code: code, ClientID: clientID, Username: username, RedirectURI: redirectURI, Scope: grantedScope(client, scope),
+		AuthTime: authTime,
+		Nonce:    nonce, CodeChallenge: codeChallenge, CodeChallengeMethod: codeChallengeMethod,
 		ExpiresAt: time.Now().Add(2 * time.Minute),
 	}
 	if err := p.Codes.Insert(r.Context(), ac); err != nil {
@@ -376,6 +413,29 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	dest.RawQuery = qs.Encode()
 	http.Redirect(w, r, dest.String(), http.StatusSeeOther)
+}
+
+const (
+	reauthParam = "da_reauth_since"
+	// reauthWindow bounds what forging reauthParam can achieve to accepting a
+	// login this recent. Clients to which it matters check auth_time.
+	reauthWindow = 15 * time.Minute
+)
+
+// standardScopes are the ones that mean something to this provider.
+var standardScopes = []string{"openid", "profile", "email", "groups"}
+
+// grantedScope drops requested scopes that aren't standard and weren't
+// declared for client: a service reading them from a token must be able to
+// rely on the administrator having granted them.
+func grantedScope(client identity.OIDCClient, requested string) string {
+	var granted []string
+	for _, s := range strings.Fields(requested) {
+		if slices.Contains(standardScopes, s) || slices.Contains(client.Scopes, s) {
+			granted = append(granted, s)
+		}
+	}
+	return strings.Join(granted, " ")
 }
 
 func (p *Provider) redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, errCode, description string) {
@@ -420,30 +480,42 @@ func (p *Provider) handleToken(w http.ResponseWriter, r *http.Request) {
 // client_id must match the form's if both are given. Shared across every
 // /token grant type. Writes the RFC 6749 §5.2 invalid_client error itself on
 // failure.
+//
+// RFC 6749 has clients form-encode both halves of the Basic credentials, but
+// many don't, so a secret is accepted either way.
 func (p *Provider) authenticateClient(w http.ResponseWriter, r *http.Request) (client identity.OIDCClient, clientID string, ok bool) {
 	clientID = r.FormValue("client_id")
-	clientSecret := r.FormValue("client_secret")
+	secrets := []string{r.FormValue("client_secret")}
 	if basicID, basicSecret, hasBasic := r.BasicAuth(); hasBasic {
+		secrets = []string{basicSecret}
+		if decoded, err := url.QueryUnescape(basicSecret); err == nil {
+			secrets = append(secrets, decoded)
+		}
+		if _, known := p.Snapshot().OIDCClients[basicID]; !known {
+			if decoded, err := url.QueryUnescape(basicID); err == nil {
+				basicID = decoded
+			}
+		}
 		if basicID != clientID && clientID != "" {
 			writeTokenClientAuthError(w, "invalid_client")
 			return identity.OIDCClient{}, "", false
 		}
 		clientID = basicID
-		clientSecret = basicSecret
-	}
-
-	if p.tokenRateLimited(w, r, clientID) {
-		return identity.OIDCClient{}, "", false
 	}
 
 	client, found := p.Snapshot().OIDCClients[clientID]
-	if !found {
-		p.recordTokenFailure(r, clientID)
-		writeTokenClientAuthError(w, "invalid_client")
+	if found && client.Public {
+		return client, clientID, true // nothing to verify, so nothing to throttle
+	}
+	if p.clientRateLimited(w, r, clientID) {
 		return identity.OIDCClient{}, "", false
 	}
-	if !client.Public && subtle.ConstantTimeCompare([]byte(clientSecret), []byte(client.ClientSecret)) != 1 {
-		p.recordTokenFailure(r, clientID)
+	valid := false
+	for _, s := range secrets {
+		valid = valid || (found && subtle.ConstantTimeCompare([]byte(s), []byte(client.ClientSecret)) == 1)
+	}
+	p.recordClientResult(r, clientID, valid)
+	if !valid {
 		writeTokenClientAuthError(w, "invalid_client")
 		return identity.OIDCClient{}, "", false
 	}
@@ -460,16 +532,23 @@ func (p *Provider) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.R
 	verifier := r.FormValue("code_verifier")
 	redirectURI := r.FormValue("redirect_uri")
 
-	ac, err := p.Codes.Redeem(r.Context(), code)
+	accessJTI, err := randomToken(16)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	sessionID := uuid.New()
+	ac, err := p.Codes.Redeem(r.Context(), code, store.Issued{SessionID: sessionID, AccessJTI: accessJTI})
+	if errors.Is(err, store.ErrCodeReplayed) && p.Logger != nil {
+		p.Logger.Warn("authorization code replayed, its tokens were revoked", "component", "oidcserver", "client_id", clientID)
+	}
 	if err != nil || ac.ClientID != clientID {
-		p.recordTokenFailure(r, clientID)
 		writeTokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
 	// RFC 6749 §4.1.3: since /authorize always requires a redirect_uri
 	// (see RedirectURIAllowed), the token request's must match it exactly.
 	if redirectURI != ac.RedirectURI {
-		p.recordTokenFailure(r, clientID)
 		writeTokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
@@ -479,39 +558,43 @@ func (p *Provider) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.R
 		// that never went through PKCE at /authorize -- reject outright
 		// rather than silently ignoring it.
 		if verifier != "" {
-			p.recordTokenFailure(r, clientID)
 			writeTokenError(w, http.StatusBadRequest, "invalid_grant")
 			return
 		}
 	} else {
 		sum := sha256.Sum256([]byte(verifier))
 		computed := base64.RawURLEncoding.EncodeToString(sum[:])
-		if computed != ac.CodeChallenge {
-			p.recordTokenFailure(r, clientID)
+		if subtle.ConstantTimeCompare([]byte(computed), []byte(ac.CodeChallenge)) != 1 {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
 			return
 		}
 	}
 
-	idToken, accessToken, err := p.issueTokens(ac.Username, clientID, ac.Scope, ac.Nonce)
+	// The account may have been disabled since /authorize.
+	if _, active := p.Snapshot().ActiveUser(ac.Username); !active {
+		writeTokenError(w, http.StatusBadRequest, "invalid_grant")
+		return
+	}
+
+	idToken, accessToken, err := p.issueTokens(ac.Username, clientID, ac.Scope, ac.Nonce, accessJTI, ac.AuthTime)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	refreshToken, err := p.issueRefreshToken(r.Context(), ac.Username, clientID, ac.Scope)
+	refreshToken, err := p.issueRefreshToken(r.Context(), sessionID, ac.Username, clientID, ac.Scope, ac.AuthTime)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	p.recordTokenSuccess(r, clientID)
 	writeJSON(w, map[string]any{
 		"access_token":  accessToken,
 		"id_token":      idToken,
 		"refresh_token": refreshToken,
 		"token_type":    "Bearer",
 		"expires_in":    900,
+		"scope":         ac.Scope,
 	})
 }
 
@@ -523,13 +606,11 @@ func (p *Provider) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Reques
 
 	sessionID, secret, ok := strings.Cut(r.FormValue("refresh_token"), ".")
 	if !ok {
-		p.recordTokenFailure(r, clientID)
 		writeTokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
 	id, err := uuid.Parse(sessionID)
 	if err != nil {
-		p.recordTokenFailure(r, clientID)
 		writeTokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
@@ -539,28 +620,33 @@ func (p *Provider) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	sess, err := p.Sessions.RotateRefreshToken(r.Context(), id, hashToken(secret), hashToken(newSecret), time.Now().Add(p.RefreshTokenTTL))
+	sess, err := p.Sessions.RotateRefreshToken(r.Context(), id, clientID, hashToken(secret), hashToken(newSecret), time.Now().Add(p.RefreshTokenTTL))
 	if err != nil {
-		if err == store.ErrRefreshTokenReused && p.Logger != nil {
+		if errors.Is(err, store.ErrRefreshTokenReused) && p.Logger != nil {
 			p.Logger.Warn("refresh token reuse detected, session revoked", "component", "oidcserver", "session_id", sessionID, "client_id", clientID)
 		}
-		p.recordTokenFailure(r, clientID)
 		writeTokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
-	if sess.ClientID != clientID {
-		p.recordTokenFailure(r, clientID)
+	if _, active := p.Snapshot().ActiveUser(sess.Username); !active {
+		if err := p.Sessions.Revoke(r.Context(), id); err != nil && p.Logger != nil {
+			p.Logger.Error("failed to revoke the session of an inactive user", "component", "oidcserver", "username", sess.Username, "error", err)
+		}
 		writeTokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
 
-	idToken, accessToken, err := p.issueTokens(sess.Username, clientID, sess.Scope, "")
+	accessJTI, err := randomToken(16)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	idToken, accessToken, err := p.issueTokens(sess.Username, clientID, sess.Scope, "", accessJTI, sess.AuthTime)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	p.recordTokenSuccess(r, clientID)
 	writeJSON(w, map[string]any{
 		"access_token":  accessToken,
 		"id_token":      idToken,
@@ -582,28 +668,35 @@ func (p *Provider) handleClientCredentialsGrant(w http.ResponseWriter, r *http.R
 		return
 	}
 	if client.Public {
-		p.recordTokenFailure(r, clientID)
 		writeTokenError(w, http.StatusBadRequest, "unauthorized_client")
 		return
 	}
 
-	scope := r.FormValue("scope")
+	// Only what was declared for this client. The standard scopes describe a
+	// user, and there is none here.
+	scope := strings.Join(strings.Fields(r.FormValue("scope")), " ")
+	for _, s := range strings.Fields(scope) {
+		if !slices.Contains(client.Scopes, s) {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "invalid_scope", "error_description": "scope not declared for this client: " + s})
+			return
+		}
+	}
 	jti, err := randomToken(16)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	now := time.Now()
-	accessToken, err := p.sign(jwt.MapClaims{
-		"iss": p.Issuer, "sub": clientID, "aud": clientID, "scope": scope, "jti": jti,
-		"exp": now.Add(15 * time.Minute).Unix(), "iat": now.Unix(),
+	accessToken, err := p.sign(accessTokenType, jwt.MapClaims{
+		"iss": p.Issuer, "sub": clientID, "aud": clientID, "client_id": clientID, "scope": scope, "jti": jti,
+		subjectTypeClaim: "client",
+		"exp":            now.Add(15 * time.Minute).Unix(), "iat": now.Unix(),
 	})
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	p.recordTokenSuccess(r, clientID)
 	writeJSON(w, map[string]any{
 		"access_token": accessToken,
 		"token_type":   "Bearer",
@@ -625,19 +718,16 @@ func (p *Provider) handleClientCredentialsGrant(w http.ResponseWriter, r *http.R
 // implicit/hybrid flow, which is the only case at_hash is strictly
 // required), but including it is cheap and some conformance suites expect
 // it whenever both tokens are present.
-func (p *Provider) issueTokens(username, clientID, scope, nonce string) (idToken, accessToken string, err error) {
+func (p *Provider) issueTokens(username, clientID, scope, nonce, accessJTI string, authTime time.Time) (idToken, accessToken string, err error) {
 	snap := p.Snapshot()
 	now := time.Now()
 
-	accessJTI, err := randomToken(16)
-	if err != nil {
-		return "", "", err
-	}
 	accessClaims := jwt.MapClaims{
-		"iss": p.Issuer, "sub": username, "aud": clientID, "scope": scope, "jti": accessJTI,
-		"exp": now.Add(15 * time.Minute).Unix(), "iat": now.Unix(),
+		"iss": p.Issuer, "sub": username, "aud": clientID, "client_id": clientID, "scope": scope, "jti": accessJTI,
+		subjectTypeClaim: "user",
+		"exp":            now.Add(15 * time.Minute).Unix(), "iat": now.Unix(),
 	}
-	accessToken, err = p.sign(accessClaims)
+	accessToken, err = p.sign(accessTokenType, accessClaims)
 	if err != nil {
 		return "", "", err
 	}
@@ -650,6 +740,9 @@ func (p *Provider) issueTokens(username, clientID, scope, nonce string) (idToken
 		"iss": p.Issuer, "sub": username, "aud": clientID, "jti": idJTI, "at_hash": atHash(accessToken),
 		"exp": now.Add(15 * time.Minute).Unix(), "iat": now.Unix(),
 	}
+	if !authTime.IsZero() {
+		idClaims["auth_time"] = authTime.Unix()
+	}
 	if nonce != "" {
 		idClaims["nonce"] = nonce
 	}
@@ -658,7 +751,7 @@ func (p *Provider) issueTokens(username, clientID, scope, nonce string) (idToken
 			idClaims[k] = v
 		}
 	}
-	idToken, err = p.sign(idClaims)
+	idToken, err = p.sign("JWT", idClaims)
 	if err != nil {
 		return "", "", err
 	}
@@ -678,15 +771,15 @@ func atHash(accessToken string) string {
 // web login cookie, see store.Session) and returns the opaque bearer value
 // "<session id>.<secret>" -- the id names the row for lookup, the secret is
 // what's hashed and compared, exactly like the web session cookie format.
-func (p *Provider) issueRefreshToken(ctx context.Context, username, clientID, scope string) (string, error) {
+func (p *Provider) issueRefreshToken(ctx context.Context, id uuid.UUID, username, clientID, scope string, authTime time.Time) (string, error) {
 	secret, err := randomToken(32)
 	if err != nil {
 		return "", err
 	}
-	id := uuid.New()
 	if err := p.Sessions.Create(ctx, store.Session{
 		ID: id, Username: username, ClientID: clientID, Scope: scope,
 		RefreshTokenHash: hashToken(secret), ExpiresAt: time.Now().Add(p.RefreshTokenTTL),
+		AuthTime: authTime,
 	}); err != nil {
 		return "", err
 	}
@@ -707,38 +800,75 @@ func writeTokenClientAuthError(w http.ResponseWriter, errCode string) {
 	writeJSONStatus(w, http.StatusUnauthorized, map[string]any{"error": errCode})
 }
 
-func (p *Provider) sign(claims jwt.MapClaims) (string, error) {
+const (
+	// accessTokenType is the typ header of access tokens (RFC 9068). An ID
+	// token, which has "JWT", must not work as one: clients hand ID tokens
+	// around as proof of login, not as a credential.
+	accessTokenType = "at+jwt"
+	// subjectTypeClaim says whether an access token's sub is a "user" or, for
+	// the client_credentials grant, a "client". The names could be equal.
+	subjectTypeClaim = "sub_type"
+)
+
+func (p *Provider) sign(typ string, claims jwt.MapClaims) (string, error) {
 	key := p.Keys.Current()
 	token := jwt.NewWithClaims(key.SigningMethod(), claims)
 	token.Header["kid"] = key.Kid
+	token.Header["typ"] = typ
 	return token.SignedString(key.Signer)
 }
 
-// parseAccessOrIDToken verifies raw as a JWT signed by this provider (any
-// active key/algorithm) and, if valid and not individually revoked, returns
-// its claims. Shared by /userinfo, /introspect, and /revoke.
-func (p *Provider) parseAccessOrIDToken(ctx context.Context, raw string) (jwt.MapClaims, bool) {
+// parseToken verifies raw as a JWT signed by this provider and returns its
+// type and claims. Expiry is checked unless allowExpired.
+func (p *Provider) parseToken(ctx context.Context, raw string, allowExpired bool) (typ string, claims jwt.MapClaims, ok bool) {
+	lookup := p.Keys.Lookup
+	opts := []jwt.ParserOption{jwt.WithValidMethods([]string{"ES256", "RS256"})}
+	if allowExpired {
+		lookup = p.Keys.LookupRetired
+		opts = append(opts, jwt.WithoutClaimsValidation())
+	} else {
+		opts = append(opts, jwt.WithExpirationRequired())
+	}
 	token, err := jwt.Parse(raw, func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
-		key, ok := p.Keys.Lookup(ctx, kid)
+		key, ok := lookup(ctx, kid)
 		if !ok {
 			return nil, fmt.Errorf("unknown key id %q", kid)
 		}
 		return key.Signer.Public(), nil
-	}, jwt.WithValidMethods([]string{"ES256", "RS256"}))
-	if err != nil || !token.Valid {
-		return nil, false
+	}, opts...)
+	if err != nil {
+		return "", nil, false
 	}
-	claims, ok := token.Claims.(jwt.MapClaims)
+	claims, ok = token.Claims.(jwt.MapClaims)
+	if !ok || claims["iss"] != p.Issuer {
+		return "", nil, false
+	}
+	typ, _ = token.Header["typ"].(string)
+	return typ, claims, true
+}
+
+// liveToken is parseToken for a token that must still be usable: not expired,
+// not individually revoked, and for a subject that still exists and isn't
+// disabled.
+func (p *Provider) liveToken(ctx context.Context, raw string) (typ string, claims jwt.MapClaims, ok bool) {
+	typ, claims, ok = p.parseToken(ctx, raw, false)
 	if !ok {
-		return nil, false
+		return "", nil, false
 	}
-	if jti, _ := claims["jti"].(string); jti != "" && p.Revocations != nil {
+	if jti, _ := claims["jti"].(string); jti != "" {
 		if revoked, err := p.Revocations.IsRevoked(ctx, jti); err != nil || revoked {
-			return nil, false
+			return "", nil, false
 		}
 	}
-	return claims, true
+	sub, _ := claims["sub"].(string)
+	snap := p.Snapshot()
+	if claims[subjectTypeClaim] == "client" {
+		_, ok = snap.OIDCClients[sub]
+	} else {
+		_, ok = snap.ActiveUser(sub)
+	}
+	return typ, claims, ok
 }
 
 func (p *Provider) handleUserinfo(w http.ResponseWriter, r *http.Request) {
@@ -750,8 +880,8 @@ func (p *Provider) handleUserinfo(w http.ResponseWriter, r *http.Request) {
 	}
 	raw := authz[len(prefix):]
 
-	claims, ok := p.parseAccessOrIDToken(r.Context(), raw)
-	if !ok {
+	typ, claims, ok := p.liveToken(r.Context(), raw)
+	if !ok || typ != accessTokenType || claims[subjectTypeClaim] != "user" {
 		unauthorizedUserinfo(w, "invalid_token", "the access token is malformed, expired, or revoked")
 		return
 	}
@@ -771,24 +901,30 @@ func unauthorizedUserinfo(w http.ResponseWriter, errCode, description string) {
 	writeJSONStatus(w, http.StatusUnauthorized, map[string]any{"error": errCode, "error_description": description})
 }
 
-// handleIntrospect implements RFC 7662: given a token (access, ID, or
+// handleIntrospect implements RFC 7662: given a token (access or
 // refresh), report whether it's currently active plus a few standard
 // fields. Always 200 with {"active": false} for anything invalid/expired/
 // revoked/not-recognized -- per RFC 7662 §2.2, this endpoint never signals
 // "invalid token" via an error status, since doing so would let a client
 // distinguish "malformed" from "valid but revoked", an oracle the spec
-// deliberately avoids.
+// deliberately avoids. An ID token is never active: it isn't a credential.
 func (p *Provider) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
-	if _, _, ok := p.authenticateClient(w, r); !ok {
+	client, _, ok := p.authenticateClient(w, r)
+	if !ok {
+		return
+	}
+	// Naming a public client proves nothing, and the answer has personal data.
+	if client.Public {
+		writeTokenClientAuthError(w, "invalid_client")
 		return
 	}
 
 	raw := r.FormValue("token")
-	if claims, ok := p.parseAccessOrIDToken(r.Context(), raw); ok {
+	if typ, claims, ok := p.liveToken(r.Context(), raw); ok && typ == accessTokenType {
 		resp := map[string]any{
 			"active": true, "token_type": "Bearer",
 			"iss": claims["iss"], "sub": claims["sub"], "aud": claims["aud"],
@@ -804,7 +940,8 @@ func (p *Provider) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 	if sessionID, secret, ok := strings.Cut(raw, "."); ok {
 		if id, err := uuid.Parse(sessionID); err == nil {
 			if sess, err := p.Sessions.GetByID(r.Context(), id); err == nil {
-				valid := sess.RevokedAt == nil && time.Now().Before(sess.ExpiresAt) &&
+				_, active := p.Snapshot().ActiveUser(sess.Username)
+				valid := active && sess.ClientID != store.WebClientID && sess.RevokedAt == nil && time.Now().Before(sess.ExpiresAt) &&
 					subtle.ConstantTimeCompare([]byte(sess.RefreshTokenHash), []byte(hashToken(secret))) == 1
 				if valid {
 					writeJSON(w, map[string]any{
@@ -844,21 +981,37 @@ func (p *Provider) handleRevoke(w http.ResponseWriter, r *http.Request) {
 			if sess, err := p.Sessions.GetByID(r.Context(), id); err == nil &&
 				sess.ClientID == clientID &&
 				subtle.ConstantTimeCompare([]byte(sess.RefreshTokenHash), []byte(hashToken(secret))) == 1 {
-				_ = p.Sessions.Revoke(r.Context(), id)
+				if err := p.Sessions.Revoke(r.Context(), id); err != nil {
+					p.revocationFailed(w, err)
+					return
+				}
 			}
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 	}
 
-	if claims, ok := p.parseAccessOrIDToken(r.Context(), raw); ok && claims["aud"] == clientID {
-		if jti, _ := claims["jti"].(string); jti != "" && p.Revocations != nil {
+	if _, claims, ok := p.parseToken(r.Context(), raw, false); ok && claims["aud"] == clientID {
+		if jti, _ := claims["jti"].(string); jti != "" {
 			if expFloat, ok := claims["exp"].(float64); ok {
-				_ = p.Revocations.Revoke(r.Context(), jti, time.Unix(int64(expFloat), 0))
+				if err := p.Revocations.Revoke(r.Context(), jti, time.Unix(int64(expFloat), 0)); err != nil {
+					p.revocationFailed(w, err)
+					return
+				}
 			}
 		}
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// revocationFailed tells the client to try again (RFC 7009 section 2.2.1): it
+// must not believe that a token is dead when it isn't.
+func (p *Provider) revocationFailed(w http.ResponseWriter, err error) {
+	if p.Logger != nil {
+		p.Logger.Error("token revocation failed", "component", "oidcserver", "error", err)
+	}
+	w.Header().Set("Retry-After", "5")
+	writeTokenError(w, http.StatusServiceUnavailable, "server_error")
 }
 
 // handleEndSession implements RP-Initiated Logout: it clears the caller's
@@ -871,6 +1024,10 @@ func (p *Provider) handleRevoke(w http.ResponseWriter, r *http.Request) {
 // client's post_logout_redirect_uri list to check, overriding a client_id
 // query parameter -- an attacker shouldn't be able to redirect to a URI
 // registered for a *different* client just by naming it in the query string.
+// It may have expired: a client logs its user out long after the login.
+//
+// Any site can send a browser here, so unless the hint shows that the request
+// comes from a client the current user signed in to, the user is asked first.
 func (p *Provider) handleEndSession(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form", http.StatusBadRequest)
@@ -881,30 +1038,53 @@ func (p *Provider) handleEndSession(w http.ResponseWriter, r *http.Request) {
 	state := r.FormValue("state")
 	clientID := r.FormValue("client_id")
 
+	hintedUser := ""
 	if idTokenHint != "" {
-		if claims, ok := p.parseAccessOrIDToken(r.Context(), idTokenHint); ok {
+		if typ, claims, ok := p.parseToken(r.Context(), idTokenHint, true); ok && typ != accessTokenType {
 			if aud, _ := claims["aud"].(string); aud != "" {
 				clientID = aud
+				hintedUser, _ = claims["sub"].(string)
 			}
 		}
 	}
 
-	if p.Logout != nil {
-		p.Logout(w, r)
+	if username, _, signedIn := p.CurrentUserWithAuthTime(r); signedIn {
+		if username != hintedUser && !p.LogoutUI.Confirmed(r) {
+			params := url.Values{}
+			for _, k := range []string{"id_token_hint", "post_logout_redirect_uri", "state", "client_id"} {
+				if v := r.FormValue(k); v != "" {
+					params.Set(k, v)
+				}
+			}
+			p.LogoutUI.AskLogout(w, r, "/endsession", params)
+			return
+		}
+		if err := p.LogoutUI.Logout(w, r); err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
 	}
 
-	if postLogoutURI == "" {
+	// Without anywhere to go back to.
+	done := func() {
+		if p.LogoutUI.Confirmed(r) { // someone is looking at it
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
 		writeJSON(w, map[string]any{"status": "logged_out"})
+	}
+	if postLogoutURI == "" {
+		done()
 		return
 	}
 	client, ok := p.Snapshot().OIDCClients[clientID]
 	if !ok || !PostLogoutRedirectURIAllowed(client, postLogoutURI) {
-		writeJSON(w, map[string]any{"status": "logged_out"})
+		done()
 		return
 	}
 	dest, err := url.Parse(postLogoutURI)
 	if err != nil {
-		writeJSON(w, map[string]any{"status": "logged_out"})
+		done()
 		return
 	}
 	if state != "" {

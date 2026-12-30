@@ -11,7 +11,7 @@ import (
 // disclosure: a client that only requested "openid" gets just sub, not
 // profile/email/groups it never asked for), shared between ID tokens and
 // the userinfo endpoint so OIDC relying parties see the exact same
-// flattened-group view LDAP clients get (Section 7 consistency guarantee).
+// flattened-group view LDAP clients get.
 func Claims(snap *identity.Snapshot, username, scope string) map[string]any {
 	u := snap.Users[username]
 	has := hasScope(scope)

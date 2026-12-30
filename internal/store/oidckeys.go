@@ -73,9 +73,9 @@ func (s *OIDCKeyStore) Lookup(ctx context.Context, kid string) (*OIDCSigningKey,
 // current key at all), retires it -- with an overlap window during which it
 // remains valid for verification, so tokens it already signed don't
 // suddenly fail -- and installs a freshly generated key as the new current
-// signer. Locks the current key's row for the check so concurrent replicas
-// racing the same rotation serialize: the first commits the rotation, the
-// rest see an up-to-date key and no-op. genKey is only called when rotation
+// signer. An advisory lock serializes replicas racing the same rotation (a row
+// lock wouldn't, when there is no current key yet): the first commits the
+// rotation, the rest see an up-to-date key and no-op. genKey is only called when rotation
 // is actually due, since key generation is comparatively expensive and most
 // calls find nothing to do.
 func (s *OIDCKeyStore) RotateIfDue(ctx context.Context, interval, overlap time.Duration, genKey func() (OIDCSigningKey, error)) (rotated bool, err error) {
@@ -84,10 +84,13 @@ func (s *OIDCKeyStore) RotateIfDue(ctx context.Context, interval, overlap time.D
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockOIDCKeys); err != nil {
+		return false, err
+	}
 
 	var currentKid string
 	var createdAt time.Time
-	err = tx.QueryRow(ctx, `SELECT kid, created_at FROM oidc_signing_keys WHERE is_current = true FOR UPDATE`).Scan(&currentKid, &createdAt)
+	err = tx.QueryRow(ctx, `SELECT kid, created_at FROM oidc_signing_keys WHERE is_current = true`).Scan(&currentKid, &createdAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}

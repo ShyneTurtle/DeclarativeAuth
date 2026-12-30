@@ -23,11 +23,12 @@ type Session struct {
 	// reissue an ID token with the same claims. Unused (empty) for the web
 	// login cookie.
 	Scope string
-	// IssuedAt is when the session was first created -- i.e. when the user
-	// actually authenticated. Unlike ExpiresAt, refresh token rotation
-	// doesn't touch it, so it doubles as OIDC's auth_time for max_age
-	// checks (see oidcserver.Provider.handleAuthorize).
-	IssuedAt  time.Time
+	// IssuedAt is when the session was first created.
+	IssuedAt time.Time
+	// AuthTime is when the user actually authenticated (OIDC's auth_time):
+	// the same moment for a web session, earlier for a refresh token.
+	// Defaults to IssuedAt, and is unaffected by refresh token rotation.
+	AuthTime  time.Time
 	ExpiresAt time.Time
 	UserAgent string
 	IPAddress net.IP
@@ -45,41 +46,42 @@ type SessionStore struct {
 	Pool *pgxpool.Pool
 }
 
+// WebClientID marks a row as a web login session rather than an OIDC refresh
+// token. The two share a table and a secret format, so everything that
+// accepts one must refuse the other.
+const WebClientID = "web-ui"
+
 // Create inserts a new session row.
 func (s *SessionStore) Create(ctx context.Context, sess Session) error {
 	_, err := s.Pool.Exec(ctx, `
-		INSERT INTO sessions (id, username, refresh_token_hash, client_id, scope, expires_at, user_agent, ip_address)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		sess.ID, sess.Username, sess.RefreshTokenHash, sess.ClientID, sess.Scope, sess.ExpiresAt, sess.UserAgent, ipOrNil(sess.IPAddress))
+		INSERT INTO sessions (id, username, refresh_token_hash, client_id, scope, expires_at, user_agent, ip_address, auth_time)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		sess.ID, sess.Username, sess.RefreshTokenHash, sess.ClientID, sess.Scope, sess.ExpiresAt, sess.UserAgent, ipOrNil(sess.IPAddress), timeOrNil(sess.AuthTime))
 	return err
 }
 
-// GetByID returns the session row for id, or ErrNotFound.
-func (s *SessionStore) GetByID(ctx context.Context, id uuid.UUID) (*Session, error) {
-	row := s.Pool.QueryRow(ctx, `
-		SELECT id, username, refresh_token_hash, client_id, scope, issued_at, expires_at, user_agent, revoked_at
-		FROM sessions WHERE id = $1`, id)
+const sessionColumns = `id, username, refresh_token_hash, COALESCE(client_id, ''), scope, issued_at, COALESCE(auth_time, issued_at), expires_at, COALESCE(user_agent, ''), revoked_at`
+
+func scanSession(row pgx.Row) (*Session, error) {
 	var sess Session
-	var clientID *string
-	var userAgent *string
-	if err := row.Scan(&sess.ID, &sess.Username, &sess.RefreshTokenHash, &clientID, &sess.Scope, &sess.IssuedAt, &sess.ExpiresAt, &userAgent, &sess.RevokedAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
+	err := row.Scan(&sess.ID, &sess.Username, &sess.RefreshTokenHash, &sess.ClientID, &sess.Scope, &sess.IssuedAt, &sess.AuthTime, &sess.ExpiresAt, &sess.UserAgent, &sess.RevokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
 		return nil, err
-	}
-	if clientID != nil {
-		sess.ClientID = *clientID
-	}
-	if userAgent != nil {
-		sess.UserAgent = *userAgent
 	}
 	return &sess, nil
 }
 
+// GetByID returns the session row for id, or ErrNotFound.
+func (s *SessionStore) GetByID(ctx context.Context, id uuid.UUID) (*Session, error) {
+	return scanSession(s.Pool.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE id = $1`, id))
+}
+
 // RotateRefreshToken validates and rotates a refresh token in one
-// transaction: id must reference a non-revoked, unexpired session whose
-// current secret hash equals oldHash. On success it installs newHash as the
+// transaction: id must reference a non-revoked, unexpired session of clientID
+// whose current secret hash equals oldHash. On success it installs newHash as the
 // session's new secret (rotation) and extends ExpiresAt to newExpiresAt,
 // returning the session.
 //
@@ -92,27 +94,22 @@ func (s *SessionStore) GetByID(ctx context.Context, id uuid.UUID) (*Session, err
 // was already rotated away (or otherwise stolen), which is exactly the
 // signal OAuth's refresh token rotation guidance says should revoke the
 // whole session, not just deny the one request.
-func (s *SessionStore) RotateRefreshToken(ctx context.Context, id uuid.UUID, oldHash, newHash string, newExpiresAt time.Time) (*Session, error) {
+//
+// Another client presenting the token gets ErrNotFound and leaves the session
+// untouched: it could otherwise sign the rightful client out.
+func (s *SessionStore) RotateRefreshToken(ctx context.Context, id uuid.UUID, clientID, oldHash, newHash string, newExpiresAt time.Time) (*Session, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 
-	row := tx.QueryRow(ctx, `
-		SELECT id, username, refresh_token_hash, client_id, scope, expires_at, user_agent, revoked_at
-		FROM sessions WHERE id = $1 FOR UPDATE`, id)
-	var sess Session
-	var clientID *string
-	var userAgent *string
-	if err := row.Scan(&sess.ID, &sess.Username, &sess.RefreshTokenHash, &clientID, &sess.Scope, &sess.ExpiresAt, &userAgent, &sess.RevokedAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
+	sess, err := scanSession(tx.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE id = $1 FOR UPDATE`, id))
+	if err != nil {
 		return nil, err
 	}
-	if clientID != nil {
-		sess.ClientID = *clientID
+	if sess.ClientID != clientID || clientID == WebClientID {
+		return nil, ErrNotFound
 	}
 	if sess.RevokedAt != nil || time.Now().After(sess.ExpiresAt) {
 		return nil, ErrNotFound
@@ -136,21 +133,12 @@ func (s *SessionStore) RotateRefreshToken(ctx context.Context, id uuid.UUID, old
 	}
 	sess.RefreshTokenHash = newHash
 	sess.ExpiresAt = newExpiresAt
-	return &sess, nil
+	return sess, nil
 }
 
 // Revoke marks a session revoked by ID.
 func (s *SessionStore) Revoke(ctx context.Context, id uuid.UUID) error {
 	_, err := s.Pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, id)
-	return err
-}
-
-// RevokeAllForUser revokes every active session for username ("log out
-// everywhere").
-func (s *SessionStore) RevokeAllForUser(ctx context.Context, username string) error {
-	_, err := s.Pool.Exec(ctx,
-		`UPDATE sessions SET revoked_at = now() WHERE username = $1 AND revoked_at IS NULL`,
-		username)
 	return err
 }
 
@@ -168,4 +156,11 @@ func ipOrNil(ip net.IP) any {
 		return nil
 	}
 	return ip.String()
+}
+
+func timeOrNil(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t
 }
