@@ -50,3 +50,29 @@ func TestIsForwardedHTTPS_OnlyTrustedPeer(t *testing.T) {
 		t.Fatal("expected trusted peer's X-Forwarded-Proto to be honored")
 	}
 }
+
+// The visitor writes the start of the header, so nothing but the end counts.
+func TestClientIP_CannotBeFaked(t *testing.T) {
+	tp, _ := NewTrustedProxies([]string{"10.0.0.0/8"})
+	for name, header := range map[string][]string{
+		"proxy adds its own header line": {"1.1.1.1", "203.0.113.9"},
+		"proxy adds the port":            {"1.1.1.1, 203.0.113.9:4321"},
+		"IPv6 with a port":               {"1.1.1.1, [2001:db8::9]:4321"},
+		"two proxies":                    {"1.1.1.1, 203.0.113.9", "10.0.0.2"},
+		"unreadable hop":                 {"1.1.1.1, unknown, 203.0.113.9"},
+	} {
+		want := "203.0.113.9"
+		if name == "IPv6 with a port" {
+			want = "2001:db8::9"
+		}
+		r := &http.Request{RemoteAddr: "10.0.0.5:1234", Header: http.Header{"X-Forwarded-For": header}}
+		if got := tp.ClientIP(r).String(); got != want {
+			t.Errorf("%s: got %s, want %s", name, got, want)
+		}
+	}
+	// What comes before a hop that can't be read may be the visitor's.
+	r := &http.Request{RemoteAddr: "10.0.0.5:1234", Header: http.Header{"X-Forwarded-For": {"1.1.1.1, unknown"}}}
+	if got := tp.ClientIP(r).String(); got != "10.0.0.5" {
+		t.Errorf("unreadable last hop: got %s, want the proxy's own address", got)
+	}
+}

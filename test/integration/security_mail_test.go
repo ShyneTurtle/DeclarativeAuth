@@ -3,12 +3,15 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"declarativeauth/internal/config"
 )
 
 // The rest of security_test.go: the tests that read emails, which can't run at
@@ -75,5 +78,74 @@ func TestSecurity_ResetSignsOutAndStillAsksForTheApp(t *testing.T) {
 	b.post("/login/mfa", url.Values{"code": {currentCode(secret)}})
 	if !b.has("da_session") {
 		t.Error("the app's code didn't finish signing in")
+	}
+}
+
+// resetAudit counts the outcomes recorded for a user's reset requests.
+func (e *secEnv) resetAudit(t *testing.T, username string) (n int) {
+	t.Helper()
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM login_audit WHERE username = $1 AND event_type LIKE 'password_reset%'`, username).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// waitForResetAudit waits until n reset requests have been dealt with, which
+// happens in the background.
+func (e *secEnv) waitForResetAudit(t *testing.T, username string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); e.resetAudit(t, username) < n; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d requests for %s were dealt with", e.resetAudit(t, username), n, username)
+		}
+	}
+}
+
+func TestSecurity_ResetEmailsAreLimited(t *testing.T) {
+	api := mailcatcherAPI(t)
+	e := startSecEnv(t, func(cfg *config.ServerConfig) { cfg.RateLimit = config.RateLimitConfig{} }) // even with the lockout off
+	clearMailcatcher(t, api)
+	b := e.browser(t)
+	b.get("/reset")
+	for i := range 12 {
+		b.post("/reset", url.Values{"email": {[]string{"plain", "plain@example.com", "PLAIN@example.com"}[i%3]}})
+		e.waitForResetAudit(t, "plain", i+1)
+	}
+	link := waitForResetLink(t, api, "plain@example.com")
+	b.post("/reset", url.Values{"email": {"boss"}}) // others aren't affected
+	waitForResetLink(t, api, "boss@example.com")
+
+	r, err := http.Get(api + "/messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	var messages []mcMessage
+	if err := json.NewDecoder(r.Body).Decode(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 5+1 {
+		t.Errorf("%d emails were sent, want 5 to one user and 1 to the other", len(messages))
+	}
+
+	// The user can still log in, and use the link they got.
+	e.signIn(t, "plain")
+	token := link[strings.Index(link, "token=")+len("token="):]
+	if b, _ := e.confirmReset(t, token, "NewPassword-9876!x"); !b.has("da_session") {
+		t.Error("the emailed link stopped working")
+	}
+}
+
+func TestSecurity_EmptyResetForm(t *testing.T) {
+	e := startSecEnv(t, nil)
+	b := e.browser(t)
+	b.get("/reset")
+	b.post("/reset", url.Values{"email": {""}})
+	b.post("/reset", url.Values{"email": {"nomail"}}) // recorded, unlike the one before
+	e.waitForResetAudit(t, "nomail", 1)
+	time.Sleep(200 * time.Millisecond)
+	if n := e.resetAudit(t, "nomail"); n != 1 {
+		t.Errorf("an empty form picked the user without an email (%d requests)", n)
 	}
 }

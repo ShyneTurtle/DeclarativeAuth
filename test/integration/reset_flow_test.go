@@ -119,7 +119,7 @@ func startFullServerWithSMTP(t *testing.T) (issuer string, holder *config.Snapsh
 	return startFullServerWithSMTPFixture(t, "valid")
 }
 
-func startFullServerWithSMTPFixture(t *testing.T, identityFixture string) (issuer string, holder *config.SnapshotHolder) {
+func startFullServerWithSMTPFixture(t *testing.T, identityFixture string, mutate ...func(*config.ServerConfig)) (issuer string, holder *config.SnapshotHolder) {
 	t.Helper()
 	pool := setupPool(t)
 
@@ -143,6 +143,9 @@ func startFullServerWithSMTPFixture(t *testing.T, identityFixture string) (issue
 			BackoffMax: config.Duration(15 * time.Minute), Window: config.Duration(24 * time.Hour),
 		},
 		AdminUI: config.AdminUIConfig{AdminGroup: "admins"},
+	}
+	for _, m := range mutate {
+		m(cfg)
 	}
 
 	holder = &config.SnapshotHolder{}
@@ -459,20 +462,16 @@ func countMessagesTo(t *testing.T, api, toEmail string) int {
 	return count
 }
 
-// TestResetFlow_RateLimited proves the fix for the shared-IP-style DoS this
-// endpoint previously had no defense against at all: before this, nothing
-// stopped repeatedly POSTing the same identifier to mail-bomb a user's
-// inbox with reset links, since every response is intentionally identical
-// (no-enumeration) and issuing a token/sending mail was cheap (no Argon2id,
-// unlike login). Threshold=5 in this test server's config (see
-// startFullServerWithSMTPFixture) means 6 requests succeed before the 7th+
-// get throttled -- same "threshold+1" semantics as the login lockout in
-// lockout_test.go.
+// TestResetFlow_RateLimited proves that the optional lockout also applies to
+// reset requests, here with a threshold stricter than the limit that is always
+// on (see TestSecurity_ResetEmailsAreLimited). Threshold=2 means 3 requests
+// succeed before the others get throttled -- same "threshold+1" semantics as
+// the login lockout in lockout_test.go.
 func TestResetFlow_RateLimited(t *testing.T) {
 	api := mailcatcherAPI(t)
 	clearMailcatcher(t, api)
 
-	issuer, _ := startFullServerWithSMTP(t)
+	issuer, _ := startFullServerWithSMTPFixture(t, "valid", func(cfg *config.ServerConfig) { cfg.RateLimit.Threshold = 2 })
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}
 
@@ -506,7 +505,7 @@ func TestResetFlow_RateLimited(t *testing.T) {
 
 	// Give the last couple of sends a moment to land in mailcatcher.
 	time.Sleep(300 * time.Millisecond)
-	if got := countMessagesTo(t, api, "jsmith@example.com"); got != 6 {
-		t.Fatalf("expected exactly 6 reset emails out of 10 rapid requests (threshold=5 -> 6 allowed before throttling), got %d", got)
+	if got := countMessagesTo(t, api, "jsmith@example.com"); got != 3 {
+		t.Fatalf("expected exactly 3 reset emails out of 10 rapid requests (threshold=2 -> 3 allowed before throttling), got %d", got)
 	}
 }

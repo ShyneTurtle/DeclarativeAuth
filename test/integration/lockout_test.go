@@ -145,6 +145,18 @@ func TestLockout_DimensionsAreIndependentlyConfigurable(t *testing.T) {
 		}
 	})
 
+	t.Run("logging in to one's own account doesn't clear the IP", func(t *testing.T) {
+		a := newAuthenticator(disabledParams, quickParams)
+		ip := "203.0.113.220"
+		for i := 0; i <= quickParams.Threshold; i++ {
+			_, _ = a.Authenticate(ctx, "jsmith", "Secret123!", ip)
+			_, _ = a.Authenticate(ctx, fmt.Sprintf("victim-%d", i), "guess", ip)
+		}
+		if _, err := a.Authenticate(ctx, "jsmith", "Secret123!", ip); err == nil {
+			t.Fatal("an IP that logs in between its guesses was never locked out")
+		}
+	})
+
 	t.Run("both disabled: nothing ever locks", func(t *testing.T) {
 		a := newAuthenticator(disabledParams, disabledParams)
 		ip := "203.0.113.250"

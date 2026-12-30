@@ -34,14 +34,10 @@ type ResetHandlers struct {
 	Policy   auth.PasswordPolicy
 	Logger   *slog.Logger
 
-	// RateLimiter throttles /reset submissions (a namespaced instance, see
-	// auth.RateLimiter.KeyPrefix, so it doesn't share a budget with login
-	// lockouts). Without this, nothing stops repeatedly POSTing the same
-	// identifier to mail-bomb a user's inbox with reset links -- each
-	// request is otherwise cheap (no Argon2 hashing, unlike login) and the
-	// generic "check your email" response never reveals a match either
-	// way, so there was no other signal an attacker would even need to
-	// avoid to spam a known address. Optional: nil disables throttling.
+	// RateLimiter throttles /reset submissions as the login lockout does logins
+	// (a namespaced instance, see auth.RateLimiter.KeyPrefix, so they don't share
+	// a budget). Nil disables it. How many emails a user can be sent is limited
+	// regardless, see auth.MFALimiter.
 	RateLimiter *auth.RateLimiter
 
 	// sending bounds the reset emails being sent in the background.
@@ -233,13 +229,22 @@ func (h *ResetHandlers) sendInBackground(r *http.Request, target identity.User, 
 			fail("no_email", nil)
 			return
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		allowed, err := h.SignIn.Limiter.ReserveResetMail(ctx, target.Username)
+		if err != nil {
+			fail("internal", err)
+			return
+		}
+		if !allowed {
+			h.SignIn.RecordAudit(r, target.Username, "password_reset_not_sent", "too_many")
+			return
+		}
 		raw, err := randomToken(32)
 		if err != nil {
 			fail("internal", err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		if err := h.Tokens.Create(ctx, hashToken(raw), target.Username, h.ttl()); err != nil {
 			fail("internal", err)
 			return
