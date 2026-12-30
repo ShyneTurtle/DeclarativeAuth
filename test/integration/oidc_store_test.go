@@ -79,7 +79,7 @@ func TestDeleteExpired_OIDCCodes(t *testing.T) {
 		t.Fatalf("insert fresh: %v", err)
 	}
 
-	if err := store.DeleteExpired(ctx, pool, 0); err != nil {
+	if err := store.DeleteExpired(ctx, pool, 0, 0); err != nil {
 		t.Fatalf("delete expired: %v", err)
 	}
 	var n int

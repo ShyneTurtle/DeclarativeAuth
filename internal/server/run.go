@@ -136,7 +136,9 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 	if totpStore != nil {
 		authenticator.TOTP = totpStore
 	}
-	auditStore := &store.AuditStore{Pool: pool}
+	auditStore := &store.AuditStore{Pool: pool, SkipLogins: func(username string) bool {
+		return holder.Get().LoginHistoryDisabled(username)
+	}}
 	hasher := &auth.Hasher{Params: auth.DefaultArgon2Params}
 
 	mailClient := &mail.Client{Config: mail.Config{
@@ -452,7 +454,7 @@ func maintain(ctx context.Context, cfg *config.ServerConfig, pool *pgxpool.Pool,
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
-		if err := store.DeleteExpired(ctx, pool, cfg.AuditRetention.Std()); err != nil && ctx.Err() == nil {
+		if err := store.DeleteExpired(ctx, pool, cfg.AuditRetention.Std(), cfg.AuditMaxPerUser); err != nil && ctx.Err() == nil {
 			logger.Error("cleaning up expired data failed", "component", "store", "error", err)
 		}
 		select {

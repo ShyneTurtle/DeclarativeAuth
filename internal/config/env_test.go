@@ -331,6 +331,7 @@ func TestLoadServerConfigFromEnv_RejectsInvalidValues(t *testing.T) {
 		{EnvSMTPTimeout, "-1s"},
 		{EnvAuditRetention, "-1h"},
 		{EnvAuditRetention, "30d"},
+		{EnvAuditMaxPerUser, "-1"},
 		{EnvOIDCRefreshTokenTTL, "0"},
 		{EnvTLSMinVersion, "1.1"},
 		{EnvDatabaseMaxConns, "99999999999"},

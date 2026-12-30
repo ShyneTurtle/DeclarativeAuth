@@ -160,6 +160,7 @@
   "admin.disabled": "Disabled",
   "admin.last_login": "Last login",
   "admin.no_login": "none on record",
+  "admin.no_history": "not recorded",
   "admin.manage": "Manage",
   "admin.manage_user": "Manage %s",
 
@@ -195,6 +196,7 @@
   "user.log_event": "What",
   "user.log_device": "Device",
   "user.log_older": "Show older",
+  "user.log_no_history": "Successful logins aren't recorded for this user, because of disableLoginHistory in the configuration files.",
   "user.log_empty": "Nothing recorded yet.",
 
   "audit.by": "by %s",

@@ -118,5 +118,15 @@ leave the config editor off, since it only changes the files of one instance.
 
 Logins, password changes and admin actions are recorded in the `login_audit`
 table, with IP addresses. The "Users" page shows them for each user, under "Manage".
-They are kept forever unless you set
-`DECLARATIVEAUTH_AUDIT_RETENTION`.
+To keep that table small:
+
+- Only the last 10,000 entries of each kind (logins, failed logins...) are kept for
+  each user. Change it with `DECLARATIVEAUTH_AUDIT_MAX_PER_USER`, `0` for no limit.
+- Set `DECLARATIVEAUTH_AUDIT_RETENTION` to also delete entries after some time, such as
+  `8760h` for a year.
+- For service accounts that log in all day, set
+  [`disableLoginHistory`](users-and-groups.md#service-accounts).
+
+Deleting entries makes room for new ones, but doesn't shrink the table on disk. If it
+was already large, run `VACUUM FULL login_audit` in Postgres once. Logins may hang while
+it runs, so pick a quiet moment.

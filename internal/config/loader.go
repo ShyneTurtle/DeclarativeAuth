@@ -94,6 +94,7 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 					Description:                g.Description,
 					MemberOfGroups:             withoutDuplicates(g.MemberOfGroups),
 					RequireMFA:                 g.RequireMFA,
+					DisableLoginHistory:        g.DisableLoginHistory,
 					CustomAttributes:           customAttr,
 					UserCustomAttributes:       userCustomAttr,
 					DirectUserCustomAttributes: directUserCustomAttr,
@@ -145,17 +146,18 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 					return nil, err
 				}
 				users[u.Username] = identity.User{
-					Username:         u.Username,
-					Email:            u.Email,
-					FirstName:        u.FirstName,
-					Name:             u.Name,
-					DisplayName:      u.DisplayName,
-					Enabled:          enabled,
-					MemberOfGroups:   withoutDuplicates(u.MemberOfGroups),
-					MFAEnabled:       u.MFAEnabled,
-					PasswordHash:     passwordHash,
-					NTHash:           ntHash,
-					CustomAttributes: customAttr,
+					Username:            u.Username,
+					Email:               u.Email,
+					FirstName:           u.FirstName,
+					Name:                u.Name,
+					DisplayName:         u.DisplayName,
+					Enabled:             enabled,
+					MemberOfGroups:      withoutDuplicates(u.MemberOfGroups),
+					MFAEnabled:          u.MFAEnabled,
+					DisableLoginHistory: u.DisableLoginHistory,
+					PasswordHash:        passwordHash,
+					NTHash:              ntHash,
+					CustomAttributes:    customAttr,
 				}
 			}
 

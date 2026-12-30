@@ -36,6 +36,7 @@ users:
 | `enabled` | `false` blocks the account without deleting it, and hides it from [LDAP](ldap.md). |
 | `memberOfGroups` | Groups the user is directly in. |
 | `mfaEnabled` | `true` requires a second factor at login. |
+| `disableLoginHistory` | `true` stops recording successful logins. |
 | `passwordHash`, `passwordHashFile` | See [service accounts](#service-accounts). |
 | `ntHash`, `ntHashFile` | Password for Samba file shares, see [Samba](samba.md#declaring-the-hash). |
 | `customAttribute` | Extra LDAP attributes, such as a phone number. |
@@ -74,6 +75,7 @@ nesting goes. Applications see the complete list of groups.
 | `description` | Shown in LDAP. |
 | `memberOfGroups` | Parent groups. |
 | `requireMFA` | `true` requires a second factor from all members. |
+| `disableLoginHistory` | `true` stops recording the successful logins of all members. |
 | `customAttribute` | Extra LDAP attributes on the group itself. |
 | `userCustomAttribute` | Extra LDAP attributes on every member. |
 | `directUserCustomAttribute` | Same, but only for direct members. |
@@ -119,5 +121,9 @@ declarativeauth admin hash-password -password '...'
 Put the result in `passwordHash`, or in a separate file named by
 `passwordHashFile` if your YAML is in Git. A path that doesn't start with `/` is
 relative to the identity directory. Such a password can only be changed there.
+
+Some applications log in on every request, which fills the login history. With
+`disableLoginHistory: true` on the account, or on a group of such accounts, successful
+logins are no longer recorded. Failed logins and changes to the account still are.
 
 There are complete examples in [`examples/identity/`](../examples/identity/).

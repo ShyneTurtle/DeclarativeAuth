@@ -15,10 +15,29 @@ const (
 	lockOIDCKeys   int64 = 0x6461_0003
 )
 
+// trimAudit keeps the last $1 audit events of each type per user. By type, so that
+// a service account's logins, or someone failing to log in on purpose, can't
+// push out anything else. Names that aren't a user's count as one user, as
+// anyone can make up any number of them -- unless no user is known yet, which
+// would make that everyone.
+const trimAudit = `
+	WITH entries AS NOT MATERIALIZED (
+		SELECT a.id, a.event_type, COALESCE(k.username, '') AS owner
+		FROM login_audit a LEFT JOIN known_accounts k USING (username)
+	), too_long AS (
+		SELECT owner, event_type FROM entries GROUP BY owner, event_type HAVING count(*) > $1
+	)
+	DELETE FROM login_audit WHERE id IN (
+		SELECT id FROM (
+			SELECT id, row_number() OVER (PARTITION BY owner, event_type ORDER BY id DESC) AS n
+			FROM entries JOIN too_long USING (owner, event_type)
+		) numbered WHERE n > $1
+	) AND EXISTS (SELECT 1 FROM known_accounts)`
+
 // DeleteExpired removes rows that no longer have any effect from every table
 // that would otherwise grow forever. auditRetention <= 0 keeps the audit
-// history indefinitely.
-func DeleteExpired(ctx context.Context, pool *pgxpool.Pool, auditRetention time.Duration) error {
+// history indefinitely, and auditMaxPerUser <= 0 whatever its size.
+func DeleteExpired(ctx context.Context, pool *pgxpool.Pool, auditRetention time.Duration, auditMaxPerUser int) error {
 	var errs []error
 	for _, q := range []string{
 		`DELETE FROM oidc_authorization_codes WHERE expires_at < now()`,
@@ -39,6 +58,11 @@ func DeleteExpired(ctx context.Context, pool *pgxpool.Pool, auditRetention time.
 	}
 	if auditRetention > 0 {
 		if _, err := pool.Exec(ctx, `DELETE FROM login_audit WHERE occurred_at < $1`, time.Now().Add(-auditRetention)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if auditMaxPerUser > 0 {
+		if _, err := pool.Exec(ctx, trimAudit, auditMaxPerUser); err != nil {
 			errs = append(errs, err)
 		}
 	}

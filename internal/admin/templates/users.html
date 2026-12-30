@@ -11,7 +11,7 @@
     <tr>
       <td>{{.DisplayName}}<br><small class="muted">{{.Username}}{{if .Email}} · {{.Email}}{{end}}</small></td>
       <td>{{if .Enabled}}<span class="badge badge-on">{{t "admin.enabled"}}</span>{{else}}<span class="badge badge-off">{{t "admin.disabled"}}</span>{{end}}</td>
-      <td>{{if .LastLogin}}{{time .LastLogin}}{{else}}<span class="muted">{{t "admin.no_login"}}</span>{{end}}</td>
+      <td>{{if .NoHistory}}<span class="muted">{{t "admin.no_history"}}</span>{{else if .LastLogin}}{{time .LastLogin}}{{else}}<span class="muted">{{t "admin.no_login"}}</span>{{end}}</td>
       <td class="row-action"><a href="{{.URL}}" class="btn secondary small" data-user aria-label="{{t "admin.manage_user" .Username}}">{{t "admin.manage"}}</a></td>
     </tr>
     {{end}}

@@ -22,6 +22,9 @@
 # A user who is only declared as a member of "oncall" (see users.yaml)
 # ends up flattened to: [oncall, backend-team, platform-team, engineering]
 #
+# `disableLoginHistory: true` on a group stops recording the successful logins of
+# every member, direct or not. Meant for service accounts that log in all day.
+#
 # Three more optional fields put arbitrary out-of-schema LDAP attributes on
 # an entry (see users.yaml's customAttribute for the value-shape rules):
 #   customAttribute            sets attributes on this GROUP's own entry.

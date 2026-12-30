@@ -3,6 +3,7 @@
 package identity
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,6 +17,9 @@ type Group struct {
 	// transitive, same as any other membership property -- must complete
 	// email-based MFA at login. See Snapshot.MFARequiredByDeclaration.
 	RequireMFA bool
+	// DisableLoginHistory is User.DisableLoginHistory for every member, direct
+	// or transitive.
+	DisableLoginHistory bool
 	// CustomAttributes are arbitrary out-of-schema LDAP attributes set on
 	// this group's own entry (e.g. a costCenter code), keyed by attribute
 	// name. See UserCustomAttributes/DirectUserCustomAttributes for the
@@ -50,6 +54,9 @@ type User struct {
 	// declarative flag can only turn MFA on, never override a self-service
 	// opt-in off.
 	MFAEnabled bool
+	// DisableLoginHistory keeps successful logins out of the audit log, for
+	// service accounts that log in all day long.
+	DisableLoginHistory bool
 	// PasswordHash is an optional pre-computed Argon2id hash (config.UserSpec's
 	// passwordHash or passwordHashFile, resolved at load time), declared
 	// directly instead of set via the CLI or the self-service reset flow.
@@ -191,6 +198,14 @@ func (s *Snapshot) MFARequiredByDeclaration(username string) bool {
 		}
 	}
 	return false
+}
+
+// LoginHistoryDisabled reports whether username's successful logins are left out
+// of the audit log, by their own setting or a group's.
+func (s *Snapshot) LoginHistoryDisabled(username string) bool {
+	return s.Users[username].DisableLoginHistory || slices.ContainsFunc(s.FlattenedMemberOf[username], func(g string) bool {
+		return s.Groups[g].DisableLoginHistory
+	})
 }
 
 // UsernameForEmail finds the username whose declared email matches (linear

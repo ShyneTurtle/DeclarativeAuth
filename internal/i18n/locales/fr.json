@@ -160,6 +160,7 @@
   "admin.disabled": "Désactivé",
   "admin.last_login": "Dernière connexion",
   "admin.no_login": "aucune enregistrée",
+  "admin.no_history": "non enregistrée",
   "admin.manage": "Gérer",
   "admin.manage_user": "Gérer %s",
 
@@ -195,6 +196,7 @@
   "user.log_event": "Événement",
   "user.log_device": "Appareil",
   "user.log_older": "Afficher plus ancien",
+  "user.log_no_history": "Les connexions réussies de cet utilisateur ne sont pas enregistrées, à cause de disableLoginHistory dans les fichiers de configuration.",
   "user.log_empty": "Rien d'enregistré pour l'instant.",
 
   "audit.by": "par %s",

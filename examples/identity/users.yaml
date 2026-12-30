@@ -34,6 +34,8 @@
 #                     regardless of group membership. (A group's `requireMFA: true` in groups.yaml
 #                     does the same for every member, direct or transitive. Either source is enough;
 #                     a user can also self-enable MFA from their profile page independently of both.)
+#   disableLoginHistory  optional, default false -- stops recording successful logins, for service
+#                     accounts that log in all day. Failed ones still are. Can also be set on a group.
 #   passwordHash      optional Argon2id hash (generate with `declarativeauth admin hash-password`),
 #                     declared directly instead of set via the CLI/self-service reset. Makes the
 #                     account entirely config-managed: Postgres is bypassed at login, and both the

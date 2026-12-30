@@ -62,3 +62,22 @@ func TestSnapshot_MFARequiredByDeclaration(t *testing.T) {
 		})
 	}
 }
+
+func TestLoginHistoryDisabled(t *testing.T) {
+	users := map[string]User{
+		"self":   {Username: "self", DisableLoginHistory: true},
+		"nested": {Username: "nested", MemberOfGroups: []string{"backups"}},
+		"other":  {Username: "other", MemberOfGroups: []string{"staff"}},
+	}
+	groups := map[string]Group{
+		"services": {Name: "services", DisableLoginHistory: true},
+		"backups":  {Name: "backups", MemberOfGroups: []string{"services"}},
+		"staff":    {Name: "staff"},
+	}
+	snap := &Snapshot{Users: users, Groups: groups, FlattenedMemberOf: ResolveFlattenedMemberOf(users, groups)}
+	for name, want := range map[string]bool{"self": true, "nested": true, "other": false, "nobody": false} {
+		if got := snap.LoginHistoryDisabled(name); got != want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

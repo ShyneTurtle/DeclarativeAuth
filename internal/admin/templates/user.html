@@ -7,7 +7,7 @@
   <p class="muted">
     {{.Username}}{{if .Email}} · {{.Email}}{{end}} ·
     {{if .Enabled}}<span class="badge badge-on">{{t "admin.enabled"}}</span>{{else}}<span class="badge badge-off">{{t "admin.disabled"}}</span>{{end}} ·
-    {{t "admin.last_login"}}{{t "common.colon"}} {{if .LastLogin}}{{time .LastLogin}}{{else}}{{t "admin.no_login"}}{{end}}
+    {{t "admin.last_login"}}{{t "common.colon"}} {{if .NoHistory}}{{t "admin.no_history"}}{{else if .LastLogin}}{{time .LastLogin}}{{else}}{{t "admin.no_login"}}{{end}}
   </p>
 </section>
 
@@ -89,6 +89,7 @@
 
 <section>
   <h2>{{icon "list"}}{{t "user.log"}}</h2>
+  {{if .NoHistory}}<p class="muted">{{t "user.log_no_history"}}</p>{{end}}
   {{if .Log}}
   <div class="table-wrap">
   <table class="log">

@@ -30,12 +30,15 @@ type userRow struct {
 	Enabled     bool
 	URL         string
 	LastLogin   *time.Time // nil: none on record
+	// NoHistory: their successful logins aren't recorded.
+	NoHistory bool
 }
 
-func newUserRow(u identity.User, lastLogins map[string]time.Time) userRow {
+func newUserRow(snap *identity.Snapshot, u identity.User, lastLogins map[string]time.Time) userRow {
 	row := userRow{
 		Username: u.Username, DisplayName: u.DisplayNameOrDefault(), Email: u.Email, Enabled: u.Enabled,
-		URL: "/admin/users/" + url.PathEscape(u.Username),
+		URL:       "/admin/users/" + url.PathEscape(u.Username),
+		NoHistory: snap.LoginHistoryDisabled(u.Username),
 	}
 	if at, ok := lastLogins[u.Username]; ok {
 		row.LastLogin = &at
@@ -44,7 +47,8 @@ func newUserRow(u identity.User, lastLogins map[string]time.Time) userRow {
 }
 
 func (h *Handlers) userRows(ctx context.Context) ([]userRow, error) {
-	users := h.Snapshot().Users
+	snap := h.Snapshot()
+	users := snap.Users
 	names := make([]string, 0, len(users))
 	for name := range users {
 		names = append(names, name)
@@ -53,7 +57,7 @@ func (h *Handlers) userRows(ctx context.Context) ([]userRow, error) {
 	lastLogins, err := h.AuditLog.LastLogins(ctx, names)
 	rows := make([]userRow, len(names))
 	for i, name := range names {
-		rows[i] = newUserRow(users[name], lastLogins)
+		rows[i] = newUserRow(snap, users[name], lastLogins)
 	}
 	return rows, err
 }
@@ -243,7 +247,7 @@ func (h *Handlers) loadUserPage(ctx context.Context, r *http.Request, target ide
 	if err != nil {
 		return err
 	}
-	data.userRow = newUserRow(target, lastLogins)
+	data.userRow = newUserRow(h.Snapshot(), target, lastLogins)
 
 	if data.Sessions, err = h.Sessions.List(r, locale, username, data.URL, data.CSRFToken); err != nil {
 		return err

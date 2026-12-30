@@ -94,6 +94,7 @@ func DiffSnapshots(old, updated *identity.Snapshot) SnapshotDiff {
 func usersEqual(a, b identity.User) bool {
 	return a.Email == b.Email && a.FirstName == b.FirstName && a.Name == b.Name &&
 		a.DisplayName == b.DisplayName && a.Enabled == b.Enabled && a.MFAEnabled == b.MFAEnabled &&
+		a.DisableLoginHistory == b.DisableLoginHistory &&
 		a.PasswordHash == b.PasswordHash && a.NTHash == b.NTHash &&
 		stringSlicesEqualAsSets(a.MemberOfGroups, b.MemberOfGroups) &&
 		attributesEqual(a.CustomAttributes, b.CustomAttributes)
@@ -101,6 +102,7 @@ func usersEqual(a, b identity.User) bool {
 
 func groupsEqual(a, b identity.Group) bool {
 	return a.Description == b.Description && a.RequireMFA == b.RequireMFA &&
+		a.DisableLoginHistory == b.DisableLoginHistory &&
 		stringSlicesEqualAsSets(a.MemberOfGroups, b.MemberOfGroups) &&
 		attributesEqual(a.CustomAttributes, b.CustomAttributes) &&
 		attributesEqual(a.UserCustomAttributes, b.UserCustomAttributes) &&

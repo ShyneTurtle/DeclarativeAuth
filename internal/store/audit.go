@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,11 +26,20 @@ type AuditEvent struct {
 // AuditStore writes to the login_audit table.
 type AuditStore struct {
 	Pool *pgxpool.Pool
+	// SkipLogins tells whose successful logins aren't recorded, nil meaning
+	// nobody's.
+	SkipLogins func(username string) bool
 }
+
+// loginEvents are the event types of a successful login.
+var loginEvents = []string{"oidc_login_success", "passkey_login_success", "ldap_bind_success", "verify_success"}
 
 // Write inserts an audit event. Failures are logged by the caller but never
 // block the auth path (audit is best-effort observability, not a control).
 func (s *AuditStore) Write(ctx context.Context, e AuditEvent) error {
+	if s.SkipLogins != nil && (slices.Contains(loginEvents, e.EventType) || e.EventType == "oidc_login_mfa_sent") && s.SkipLogins(e.Username) {
+		return nil
+	}
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO login_audit (username, event_type, source_ip, user_agent, detail)
 		VALUES ($1, $2, $3, $4, $5)`,
@@ -52,9 +62,9 @@ func (s *AuditStore) LastLogins(ctx context.Context, usernames []string) (map[st
 		SELECT u, l.occurred_at FROM unnest($1::text[]) AS u
 		CROSS JOIN LATERAL (
 			SELECT occurred_at FROM login_audit
-			WHERE username = u AND event_type IN ('oidc_login_success', 'passkey_login_success', 'ldap_bind_success', 'verify_success')
+			WHERE username = u AND event_type = ANY($2)
 			ORDER BY occurred_at DESC LIMIT 1
-		) l`, usernames)
+		) l`, usernames, loginEvents)
 	if err != nil {
 		return nil, err
 	}

@@ -104,6 +104,9 @@ const (
 	// EnvAuditRetention is how long the history of logins and administrative
 	// actions is kept. The default, 0, keeps it forever.
 	EnvAuditRetention = "DECLARATIVEAUTH_AUDIT_RETENTION"
+	// EnvAuditMaxPerUser limits that history to so many events of each type per
+	// user, 0 meaning no limit.
+	EnvAuditMaxPerUser = "DECLARATIVEAUTH_AUDIT_MAX_PER_USER"
 
 	EnvMetricsListenAddr = "DECLARATIVEAUTH_METRICS_LISTEN_ADDR"
 
@@ -325,6 +328,12 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	}
 	if cfg.AuditRetention, err = getenvDuration(EnvAuditRetention, 0); err != nil {
 		return nil, err
+	}
+	if cfg.AuditMaxPerUser, err = getenvInt(EnvAuditMaxPerUser, 10000); err != nil {
+		return nil, err
+	}
+	if cfg.AuditMaxPerUser < 0 {
+		return nil, fmt.Errorf("%s: %d is negative", EnvAuditMaxPerUser, cfg.AuditMaxPerUser)
 	}
 	if v := cfg.TLS.MinVersion; v != "1.2" && v != "1.3" {
 		return nil, fmt.Errorf("%s: unsupported version %q (must be 1.2 or 1.3)", EnvTLSMinVersion, v)

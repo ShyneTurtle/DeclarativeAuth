@@ -18,6 +18,9 @@ type GroupSpec struct {
 	// RequireMFA, when true, requires every member of this group (direct or
 	// transitive) to complete email-based MFA at login.
 	RequireMFA bool `json:"requireMFA"`
+	// DisableLoginHistory is UserSpec.DisableLoginHistory for every member,
+	// direct or transitive.
+	DisableLoginHistory bool `json:"disableLoginHistory"`
 	// CustomAttribute declares arbitrary out-of-schema LDAP attributes set
 	// directly on this group's own entry, e.g.:
 	//   customAttribute: { costCenter: "1234" }
@@ -64,6 +67,9 @@ type UserSpec struct {
 	// group-level RequireMFA or the user's own self-service opt-in
 	// (managed from their profile page, not here) can still require it.
 	MFAEnabled bool `json:"mfaEnabled"`
+	// DisableLoginHistory keeps this user's successful logins out of the audit
+	// log. Failed ones, and changes to the account, are still recorded.
+	DisableLoginHistory bool `json:"disableLoginHistory"`
 	// PasswordHash is an optional pre-computed Argon2id hash, in the same
 	// PHC string format auth.Hasher.Hash produces (e.g.
 	// "$argon2id$v=19$m=...,t=...,p=...$salt$hash") -- generate one with
@@ -167,6 +173,9 @@ type ServerConfig struct {
 	// AuditRetention is how long the login history is kept, see
 	// EnvAuditRetention.
 	AuditRetention Duration
+	// AuditMaxPerUser is how many events of each type are kept per user, see
+	// EnvAuditMaxPerUser.
+	AuditMaxPerUser int
 }
 
 // VerifyConfig configures the credential-verification API: an HTTPS endpoint

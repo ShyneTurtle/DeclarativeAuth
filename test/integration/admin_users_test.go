@@ -349,6 +349,79 @@ func TestAdminUsers_LogsLDAPByEmail(t *testing.T) {
 	}
 }
 
+func TestLoginHistoryDisabled(t *testing.T) {
+	e := startSecEnv(t, nil)
+	count := func(username, event string) (n int) {
+		t.Helper()
+		if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM login_audit WHERE username = $1 AND event_type = $2`, username, event).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	bind := func(password string) {
+		t.Helper()
+		if err := e.dialLDAP(t).Bind("uid=plain,ou=users,dc=example,dc=com", password); (err == nil) != (password == secPassword) {
+			t.Fatalf("bind: %v", err)
+		}
+	}
+	bind(secPassword)
+	if n := count("plain", "ldap_bind_success"); n != 1 {
+		t.Fatalf("%d logins recorded to begin with", n)
+	}
+	e.declare(t, map[string]string{"plain": `{username: plain, disableLoginHistory: true}`})
+	bind(secPassword)
+	bind("wrong")
+	e.signIn(t, "plain")
+	if s, f, w := count("plain", "ldap_bind_success"), count("plain", "ldap_bind_failure"), count("plain", "oidc_login_success"); s != 1 || f != 1 || w != 0 {
+		t.Errorf("recorded %d LDAP logins, %d failures and %d web logins, want 1, 1 and 0", s, f, w)
+	}
+	boss := e.signIn(t, "boss")
+	if count("boss", "oidc_login_success") != 1 {
+		t.Error("someone else's login wasn't recorded")
+	}
+	if _, page := boss.get("/admin/users"); strings.Count(page, "not recorded") != 1 {
+		t.Error("the user list doesn't say so")
+	}
+	if _, page := boss.get("/admin/users/plain"); !strings.Contains(page, "disableLoginHistory") {
+		t.Error("the user's page doesn't say so")
+	}
+}
+
+func TestAuditMaxPerUser(t *testing.T) {
+	pool := setupPool(t)
+	ctx := context.Background()
+	exec := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() string {
+		t.Helper()
+		if err := store.DeleteExpired(ctx, pool, 0, 5); err != nil {
+			t.Fatal(err)
+		}
+		var s string
+		if err := pool.QueryRow(ctx, `SELECT string_agg(k || '=' || n, ' ' ORDER BY k) FROM (
+			SELECT CASE WHEN username LIKE 'guess%' THEN 'guess' ELSE COALESCE(username, 'none') END || ':' || event_type AS k, count(*) || '/' || max(detail::int) AS n
+			FROM login_audit GROUP BY 1) x`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	exec(`INSERT INTO login_audit (username, event_type, detail) SELECT 'svc', 'ok', g FROM generate_series(1, 20) g`)
+	exec(`INSERT INTO login_audit (username, event_type, detail) SELECT 'svc', 'failed', g FROM generate_series(1, 3) g`)
+	exec(`INSERT INTO login_audit (username, event_type, detail) SELECT 'jane', 'ok', g FROM generate_series(1, 5) g`)
+	exec(`INSERT INTO login_audit (username, event_type, detail) SELECT NULLIF('guess' || g, 'guess20'), 'failed', g FROM generate_series(1, 20) g`)
+	if got, want := left(), "guess:failed=19/19 jane:ok=5/5 none:failed=1/20 svc:failed=3/3 svc:ok=20/20"; got != want {
+		t.Errorf("before any user is known: %s, want %s", got, want)
+	}
+	exec(`INSERT INTO known_accounts (username, fingerprint) VALUES ('svc', ''), ('jane', '')`)
+	if got, want := left(), "guess:failed=4/19 jane:ok=5/5 none:failed=1/20 svc:failed=3/3 svc:ok=5/20"; got != want {
+		t.Errorf("left %s, want %s", got, want)
+	}
+}
+
 func TestSamba_DeclaredNTHash(t *testing.T) {
 	pool := setupPool(t)
 	creds := &store.CredentialStore{Pool: pool}
