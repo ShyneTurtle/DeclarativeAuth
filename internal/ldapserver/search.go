@@ -46,9 +46,9 @@ type entry struct {
 // attrSelection is a SearchRequest's decoded attribute-selection list
 // (RFC 4511 §4.5.1).
 type attrSelection struct {
-	all   bool // "*", or the list was empty -- the default
-	none  bool // "1.1" -- explicitly no attributes
-	names map[string]bool
+	all   bool            // "*", or the list was empty -- the default
+	none  bool            // "1.1" -- explicitly no attributes
+	names map[string]bool // named one by one, possibly along with "*"
 }
 
 func (sel attrSelection) includes(name string) bool {
@@ -77,26 +77,28 @@ func parseAttrSelection(p *ber.Packet) attrSelection {
 	if p == nil || len(p.Children) == 0 {
 		return attrSelection{all: true}
 	}
-	names := make(map[string]bool, len(p.Children))
+	sel := attrSelection{names: make(map[string]bool, len(p.Children))}
 	for _, c := range p.Children {
 		name, _ := c.Value.(string)
 		switch name {
 		case "", "*":
-			return attrSelection{all: true}
+			sel.all = true
 		case "1.1":
-			return attrSelection{none: true}
+			sel.none = true
 		default:
-			names[strings.ToLower(name)] = true
+			sel.names[strings.ToLower(name)] = true
 		}
 	}
-	return attrSelection{names: names}
+	// "1.1" only means something on its own (RFC 4511 §4.5.1.8).
+	sel.none = sel.none && !sel.all && len(sel.names) == 0
+	return sel
 }
 
 // handleSearch processes a SearchRequest against the current snapshot,
 // supporting equality/AND/OR/present filters over user and group entries
 // under baseDN, plus RootDSE/subschema discovery entries, requested-
 // attribute selection, typesOnly, and simple paged results (RFC 2696).
-func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser string, messageID int64, op *ber.Packet, controlsPacket *ber.Packet, startTLSAvailable bool) {
+func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser string, messageID int64, op *ber.Packet, controls []requestControl, startTLSAvailable bool) {
 	if h.OnSearch != nil {
 		h.OnSearch(sourceIP)
 	}
@@ -106,6 +108,7 @@ func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser stri
 	}
 	baseObject, _ := op.Children[0].Value.(string)
 	scope, _ := op.Children[1].Value.(int64)
+	sizeLimit, _ := op.Children[3].Value.(int64)
 	typesOnly, _ := op.Children[5].Value.(bool)
 	filterPacket := op.Children[6]
 	requested := parseAttrSelection(op.Children[7])
@@ -120,6 +123,12 @@ func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser stri
 		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultConfidentialityRequired, "", "TLS required: use the secure listener or StartTLS")
 		return
 	}
+	snap := h.Snapshot()
+	// Checked on every search, not just when binding: applications keep their
+	// connections open for hours, well past the account being disabled.
+	if _, active := snap.ActiveUser(boundUser); !active {
+		boundUser = ""
+	}
 	if boundUser == "" && !h.Config.AllowAnonymousBind && !isRootDSEProbe {
 		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultInsufficientAccessRights, "", "bind required before search")
 		return
@@ -130,8 +139,6 @@ func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser stri
 		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultUnavailableCriticalExtension, "", "unsupported filter")
 		return
 	}
-
-	snap := h.Snapshot()
 
 	// Only a bind authenticated as a member of the configured
 	// samba-readers group -- never anonymous, never any other user -- ever
@@ -153,7 +160,9 @@ func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser stri
 	if sc.privileged && h.SambaGroups != nil {
 		groupNames := make([]string, 0, len(snap.Groups))
 		for name := range snap.Groups {
-			groupNames = append(groupNames, name)
+			if name != SambaWellKnownGroupName { // its RID is fixed
+				groupNames = append(groupNames, name)
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		sc.groupRIDs, err = h.SambaGroups.EnsureRIDs(ctx, groupNames)
@@ -177,25 +186,32 @@ func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser stri
 		}
 	}
 
+	resultCode := ldap.LDAPResultSuccess
+	limited := sizeLimit > 0 && int64(len(matched)) > sizeLimit
+	if limited {
+		matched = matched[:sizeLimit]
+	}
+
 	start, end := 0, len(matched)
 	var respControls []*ber.Packet
-	if page, ok := findPagedResults(parseControls(controlsPacket)); ok {
-		start = page.offset
-		if start > len(matched) {
-			start = len(matched)
-		}
-		end = len(matched)
-		if page.size > 0 && start+page.size < end {
+	if page, ok := findPagedResults(controls); ok {
+		start = min(page.offset, len(matched))
+		if page.size > 0 && page.size < end-start { // not start+size: the client picks both
 			end = start + page.size
 		}
 		remaining := len(matched) - end
 		respControls = append(respControls, pagedResultsControl(remaining, end, remaining > 0))
 	}
+	if limited && end == len(matched) {
+		resultCode = ldap.LDAPResultSizeLimitExceeded
+	}
 
 	for _, e := range matched[start:end] {
-		writeMessage(w, messageID, buildSearchResultEntry(e, requested, typesOnly))
+		if err := writeMessage(w, messageID, buildSearchResultEntry(e, requested, typesOnly)); err != nil {
+			return // the client is gone; the next read ends the connection
+		}
 	}
-	writeMessageWithControls(w, messageID, newLDAPResultPacket(ldap.ApplicationSearchResultDone, ldap.LDAPResultSuccess, "", ""), respControls)
+	writeMessageWithControls(w, messageID, newLDAPResultPacket(ldap.ApplicationSearchResultDone, resultCode, "", ""), respControls)
 }
 
 func (h *Handler) entriesFor(snap *identity.Snapshot, baseObject string, scope int, startTLSAvailable bool, sc sambaContext) []entry {
@@ -301,6 +317,11 @@ func (h *Handler) sambaAttrsFor(username string, u identity.User, sc sambaContex
 	if !ok {
 		return nil
 	}
+	if u.PasswordHash != "" {
+		// Their password is the one in the YAML. The stored hash is what they
+		// had before that, which must stop working for Samba too.
+		cred.NTHash = ""
+	}
 	return &SambaUserAttrs{
 		SID:             fmt.Sprintf("%s-%d", h.Config.SambaDomainSID, cred.RID),
 		NTHash:          cred.NTHash,
@@ -343,6 +364,11 @@ func (h *Handler) sambaGroupAttrsFor(name string, sc sambaContext) *SambaGroupAt
 		return nil
 	}
 	rid, ok := sc.groupRIDs[name]
+	if name == SambaWellKnownGroupName {
+		// Declared or not, this name is the group everyone's primary group
+		// SID points at.
+		rid, ok = SambaDomainUsersRID, true
+	}
 	if !ok {
 		return nil
 	}

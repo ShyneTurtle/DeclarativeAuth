@@ -82,7 +82,7 @@ func (f *filterNode) matches(attrs []Attribute) bool {
 		}
 		return false
 	case filterPresent:
-		return attrValues(attrs, f.attr) != nil
+		return len(attrValues(attrs, f.attr)) > 0
 	case filterEquality:
 		for _, v := range attrValues(attrs, f.attr) {
 			if strings.EqualFold(v, f.value) {

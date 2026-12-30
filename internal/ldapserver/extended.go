@@ -27,8 +27,9 @@ import (
 // listener) always rejects StartTLS regardless of tlsConfig, since layering
 // TLS-within-TLS is nonsensical here.
 func (h *Handler) handleExtended(conn net.Conn, tlsConfig *tls.Config, messageID int64, op *ber.Packet) (upgraded net.Conn, ok bool) {
+	w := timedWriter{conn}
 	if len(op.Children) < 1 {
-		writeExtendedResponse(conn, messageID, ldap.LDAPResultProtocolError, "malformed extended request", "")
+		writeExtendedResponse(w, messageID, ldap.LDAPResultProtocolError, "malformed extended request", "")
 		return nil, true
 	}
 	// requestName is context-tagged ([0] LDAPOID), like BindRequest's
@@ -37,18 +38,18 @@ func (h *Handler) handleExtended(conn net.Conn, tlsConfig *tls.Config, messageID
 	// the same way bind.go reads the bind password.
 	oid := op.Children[0].Data.String()
 	if oid != oidStartTLS {
-		writeExtendedResponse(conn, messageID, ldap.LDAPResultProtocolError, "unsupported extended operation", "")
+		writeExtendedResponse(w, messageID, ldap.LDAPResultProtocolError, "unsupported extended operation", "")
 		return nil, true
 	}
 	if _, alreadyTLS := conn.(*tls.Conn); alreadyTLS {
-		writeExtendedResponse(conn, messageID, ldap.LDAPResultOperationsError, "TLS layer already active", oidStartTLS)
+		writeExtendedResponse(w, messageID, ldap.LDAPResultOperationsError, "TLS layer already active", oidStartTLS)
 		return nil, true
 	}
 	if tlsConfig == nil {
-		writeExtendedResponse(conn, messageID, ldap.LDAPResultUnavailable, "StartTLS not available", oidStartTLS)
+		writeExtendedResponse(w, messageID, ldap.LDAPResultUnavailable, "StartTLS not available", oidStartTLS)
 		return nil, true
 	}
-	if err := writeExtendedResponse(conn, messageID, ldap.LDAPResultSuccess, "", oidStartTLS); err != nil {
+	if err := writeExtendedResponse(w, messageID, ldap.LDAPResultSuccess, "", oidStartTLS); err != nil {
 		return nil, false
 	}
 
