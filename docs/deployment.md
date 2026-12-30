@@ -51,6 +51,14 @@ Postgres cluster managed by [CloudNativePG](https://cloudnative-pg.io/) and
 certificates from [cert-manager](https://cert-manager.io/). Go through the files
 and replace the example names, addresses and passwords.
 
+The first time, the pods restart once or twice while the database starts. Then set
+your administrator's password:
+
+```sh
+kubectl exec deploy/declarativeauth -- /declarativeauth admin set-password \
+  -username admin -password '...'
+```
+
 ## How much CPU and memory
 
 The server itself needs about 10 MB. Logins are what costs: passwords are
