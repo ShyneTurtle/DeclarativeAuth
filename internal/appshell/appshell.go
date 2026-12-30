@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"time"
 
 	"declarativeauth/internal/branding"
 	"declarativeauth/internal/buildinfo"
@@ -41,12 +42,20 @@ func MustParse(layoutFS fs.FS, layoutPath string, pageFS fs.FS, pagePath string)
 			"static": func(name string) string { return "/static/" + name + "?v=" + buildinfo.Version },
 			"t":      l.T,
 			"n":      l.N,
+			"time":   timeTag,
 		})
 		template.Must(tmpl.ParseFS(FS, "partials.html"))
 		template.Must(tmpl.ParseFS(layoutFS, layoutPath))
 		p.byLang[l.Code] = template.Must(tmpl.ParseFS(pageFS, pagePath))
 	}
 	return p
+}
+
+// timeTag shows a moment in UTC, which boot.js turns into the visitor's own
+// time zone and format: the server knows neither.
+func timeTag(t time.Time) template.HTML {
+	t = t.UTC()
+	return template.HTML(`<time datetime="` + t.Format(time.RFC3339) + `">` + t.Format("2006-01-02 15:04 UTC") + `</time>`)
 }
 
 // UI renders pages with the operator's branding in the visitor's language.

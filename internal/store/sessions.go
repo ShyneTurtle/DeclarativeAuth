@@ -142,6 +142,50 @@ func (s *SessionStore) Revoke(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// ListActive returns username's live sessions, most recent first: web logins, and
+// the refresh tokens of applications (see WebClientID).
+func (s *SessionStore) ListActive(ctx context.Context, username string) ([]Session, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, username, COALESCE(client_id, ''), issued_at, expires_at, COALESCE(user_agent, ''), COALESCE(host(ip_address), '')
+		FROM sessions WHERE username = $1 AND revoked_at IS NULL AND expires_at > now()
+		ORDER BY issued_at DESC`, username)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Session, error) {
+		var sess Session
+		var ip string
+		err := row.Scan(&sess.ID, &sess.Username, &sess.ClientID, &sess.IssuedAt, &sess.ExpiresAt, &sess.UserAgent, &ip)
+		sess.IPAddress = net.ParseIP(ip)
+		return sess, err
+	})
+}
+
+// RevokeOwn revokes a session, provided it belongs to username.
+func (s *SessionStore) RevokeOwn(ctx context.Context, username string, id uuid.UUID) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE username = $1 AND id = $2 AND revoked_at IS NULL`, username, id)
+	return err
+}
+
+// RevokeClient revokes every session clientID holds for username.
+func (s *SessionStore) RevokeClient(ctx context.Context, username, clientID string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE username = $1 AND client_id = $2 AND revoked_at IS NULL`, username, clientID)
+	return err
+}
+
+// RevokeAll signs username out everywhere, except from the session keep
+// (uuid.Nil for none).
+func (s *SessionStore) RevokeAll(ctx context.Context, username string, keep uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE username = $1 AND id <> $2 AND revoked_at IS NULL`, username, keep); err != nil {
+			return err
+		}
+		// A code still to be redeemed would start a new session.
+		_, err := tx.Exec(ctx, `DELETE FROM oidc_authorization_codes WHERE username = $1 AND used_at IS NULL`, username)
+		return err
+	})
+}
+
 // CountActive returns the number of non-revoked, non-expired sessions, for
 // the declarativeauth_active_sessions gauge.
 func (s *SessionStore) CountActive(ctx context.Context) (int64, error) {

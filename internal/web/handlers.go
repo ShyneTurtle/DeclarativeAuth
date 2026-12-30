@@ -60,6 +60,7 @@ func (h *Handlers) NewMux() *http.ServeMux {
 	mux.HandleFunc("/login", h.handleLogin)
 	mux.HandleFunc("/logout", h.handleLogout)
 	mux.HandleFunc("/language", h.handleLanguage)
+	mux.HandleFunc("/account/sessions/revoke", h.handleRevokeSession)
 	mux.Handle("/static/", cacheStatic(http.FileServer(http.FS(assetsFS))))
 	return mux
 }
@@ -82,8 +83,8 @@ func cacheStatic(next http.Handler) http.Handler {
 type passkeyView struct {
 	Name       string
 	IDBase64   string
-	CreatedAt  string
-	LastUsedAt string // empty: never
+	CreatedAt  time.Time
+	LastUsedAt *time.Time // nil: never
 }
 
 type homePageData struct {
@@ -105,6 +106,7 @@ type homePageData struct {
 	MFASelfEnabled      bool
 	TOTPEnabled         bool // authenticator-app support is configured
 	TOTPEnrolled        bool
+	Sessions            SessionList
 	Error               string
 }
 
@@ -143,12 +145,10 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 		views = make([]passkeyView, len(stored))
 		for i, sc := range stored {
 			views[i] = passkeyView{
-				Name:      sc.Name,
-				IDBase64:  base64.RawURLEncoding.EncodeToString(sc.Credential.ID),
-				CreatedAt: sc.CreatedAt.Format("2006-01-02 15:04"),
-			}
-			if sc.LastUsedAt != nil {
-				views[i].LastUsedAt = sc.LastUsedAt.Format("2006-01-02 15:04")
+				Name:       sc.Name,
+				IDBase64:   base64.RawURLEncoding.EncodeToString(sc.Credential.ID),
+				CreatedAt:  sc.CreatedAt,
+				LastUsedAt: sc.LastUsedAt,
 			}
 		}
 	}
@@ -169,6 +169,12 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sessions, err := h.Sessions.List(r, h.UI.LocaleFor(r), username, "/account/sessions/revoke", csrf)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
 	h.UI.Render(w, r, homeTmpl, homePageData{
 		Title:               h.UI.T(r, "account.title"),
 		Username:            username,
@@ -184,6 +190,7 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 		MFASelfEnabled:      mfaSelfEnabled,
 		TOTPEnabled:         h.SignIn.TOTP != nil,
 		TOTPEnrolled:        totpEnrolled,
+		Sessions:            sessions,
 	})
 }
 

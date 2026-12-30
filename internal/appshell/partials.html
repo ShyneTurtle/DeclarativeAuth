@@ -23,3 +23,43 @@
   {{range .Locales}}<button type="submit" name="lang" value="{{.Code}}" lang="{{.Code}}"{{if eq .Code $.Locale.Code}} aria-current="true"{{end}}>{{.Name}}</button>{{end}}
 </form>
 {{end}}{{end}}
+
+{{/* Takes a web.SessionList. */}}
+{{define "sessions"}}
+{{if .Items}}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>{{t "sessions.where"}}</th><th>{{t "sessions.ip"}}</th><th>{{t "sessions.since"}}</th><th></th></tr></thead>
+  <tbody>
+    {{range .Items}}
+    <tr>
+      <td>{{if .App}}{{t "sessions.app" .App}}{{else}}{{.Device}}{{end}}</td>
+      <td>{{.IP}}</td>
+      <td>{{time .Since}}</td>
+      <td class="row-action">
+        {{if .Current}}<span class="badge">{{t "sessions.current"}}</span>{{else}}
+        <form method="post" action="{{$.Action}}">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          {{if .App}}<input type="hidden" name="app" value="{{.App}}">{{else}}<input type="hidden" name="session" value="{{.ID}}">{{end}}
+          <button type="submit" class="secondary danger small">{{icon "logout"}}{{t "sessions.revoke"}}</button>
+        </form>
+        {{end}}
+      </td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<p class="muted">{{t "sessions.none"}}</p>
+{{end}}
+{{if .Others}}
+<div class="button-row">
+  <form method="post" action="{{.Action}}">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="all" value="1">
+    <button type="submit" class="secondary danger">{{icon "logout"}}{{if .Own}}{{t "sessions.revoke_others"}}{{else}}{{t "sessions.revoke_all"}}{{end}}</button>
+  </form>
+</div>
+{{end}}
+{{end}}

@@ -60,8 +60,8 @@
     {{range .Passkeys}}
     <tr>
       <td>{{.Name}}</td>
-      <td>{{.CreatedAt}}</td>
-      <td>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}{{t "account.passkey_never"}}{{end}}</td>
+      <td>{{time .CreatedAt}}</td>
+      <td>{{if .LastUsedAt}}{{time .LastUsedAt}}{{else}}{{t "account.passkey_never"}}{{end}}</td>
       <td class="row-action">
         <form method="post" action="/webauthn/register/delete" onsubmit="return confirm({{t "account.passkey_remove_confirm"}});">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -91,4 +91,10 @@
   </script>
 </section>
 {{end}}
+
+<section>
+  <h2>{{icon "devices"}}{{t "sessions.title"}}</h2>
+  <p class="muted">{{t "sessions.intro"}}</p>
+  {{template "sessions" .Sessions}}
+</section>
 {{end}}

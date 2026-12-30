@@ -34,3 +34,15 @@
     window.addEventListener("load", report);
   }
 })();
+
+// Shows times in the visitor's own time zone and format. Pages call it again on
+// what they insert later.
+window.daLocalTimes = function (root) {
+  var lang = document.documentElement.lang;
+  root.querySelectorAll("time[datetime]").forEach(function (el) {
+    var date = new Date(el.dateTime);
+    el.textContent = date.toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
+    el.title = date.toLocaleString(lang, { dateStyle: "full", timeStyle: "long" });
+  });
+};
+daLocalTimes(document);

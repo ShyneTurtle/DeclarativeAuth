@@ -38,6 +38,14 @@ isn't, users with MFA are still asked for a code.
 
 Passkeys are tied to your domain name: if it changes, they stop working.
 
+## Seeing and ending sessions
+
+The account page lists the browsers and apps a user is logged in with, and can sign
+them out. Administrators can do the same for anyone from the "Users" page.
+
+Signing out an app stops it from renewing its access, but the app decides how long
+its own session lasts after that.
+
 ## Password rules
 
 `DECLARATIVEAUTH_PASSWORD_POLICY_MIN_LENGTH` (default 8) and

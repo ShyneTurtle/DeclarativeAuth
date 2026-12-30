@@ -26,6 +26,7 @@ var icons = map[string]string{
 	"send":    `<path d="M4 11l16-7-6.5 16-3-6.5L4 11z"/>`,
 	"trash":   `<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>`,
 	"phone":   `<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>`,
+	"devices": `<rect x="2.5" y="4" width="14" height="11" rx="1.5"/><path d="M6 19h6"/><rect x="15" y="10" width="6.5" height="10.5" rx="1.5"/>`,
 	"plus":    `<path d="M12 5v14M5 12h14"/>`,
 	"close":   `<path d="M6 6l12 12M18 6L6 18"/>`,
 	// Floppy disk -- the conventional "save" glyph, distinct from the
