@@ -19,22 +19,30 @@ type SambaGroupStore struct {
 // EnsureRIDs returns the current RID for every name in groupNames, assigning
 // a fresh one from samba_rid_seq (the same sequence store.CredentialStore
 // uses for users, so a user and a group can never collide on one SID) to
-// any name seen for the first time. Safe to call on every samba-privileged
-// search -- the insert is a no-op once every declared group already has a
-// row, the same tradeoff store.CredentialStore.Upsert already makes for
-// users.
+// any name seen for the first time. The insert only considers names without a
+// row: nextval() is spent even on a row ON CONFLICT then skips, which would
+// otherwise use up a RID per group on every search.
 func (s *SambaGroupStore) EnsureRIDs(ctx context.Context, groupNames []string) (map[string]int64, error) {
-	if len(groupNames) == 0 {
-		return map[string]int64{}, nil
+	out, err := s.rids(ctx, groupNames)
+	if err != nil || len(out) == len(groupNames) {
+		return out, err
 	}
-	rows, err := s.Pool.Query(ctx, `
-		WITH ins AS (
-			INSERT INTO samba_group_rids (group_name, samba_rid)
-			SELECT unnest($1::text[]), nextval('samba_rid_seq')
-			ON CONFLICT (group_name) DO NOTHING
-		)
-		SELECT group_name, samba_rid FROM samba_group_rids WHERE group_name = ANY($1)`,
-		groupNames)
+	if _, err := s.Pool.Exec(ctx, `
+		INSERT INTO samba_group_rids (group_name, samba_rid)
+		SELECT n, nextval('samba_rid_seq') FROM (
+			SELECT DISTINCT n FROM unnest($1::text[]) AS n
+			WHERE NOT EXISTS (SELECT 1 FROM samba_group_rids g WHERE g.group_name = n)
+		) missing
+		ON CONFLICT (group_name) DO NOTHING`, groupNames); err != nil {
+		return nil, err
+	}
+	// A second query, as the first statement's own snapshot wouldn't include
+	// the rows it inserts.
+	return s.rids(ctx, groupNames)
+}
+
+func (s *SambaGroupStore) rids(ctx context.Context, groupNames []string) (map[string]int64, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT group_name, samba_rid FROM samba_group_rids WHERE group_name = ANY($1)`, groupNames)
 	if err != nil {
 		return nil, err
 	}
