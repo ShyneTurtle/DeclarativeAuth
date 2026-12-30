@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -18,7 +19,7 @@ func runMigrate(args []string) error {
 	if *dsn == "" {
 		return fmt.Errorf("no DSN provided (use -dsn or $%s)", config.EnvDatabaseDSN)
 	}
-	if err := store.Migrate(*dsn); err != nil {
+	if err := store.Migrate(context.Background(), *dsn); err != nil {
 		return err
 	}
 	fmt.Println("migrations applied")
