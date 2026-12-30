@@ -147,11 +147,16 @@ func runAdminResetMFA(args []string) error {
 func runAdminHashPassword(args []string) error {
 	fs := flag.NewFlagSet("admin hash-password", flag.ExitOnError)
 	password := fs.String("password", "", "password to hash (avoid in shell history; prefer an env-var driven wrapper script)")
+	nt := fs.Bool("nt", false, "print the NT hash Samba needs (for ntHash/ntHashFile) instead")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *password == "" {
 		return fmt.Errorf("-password is required")
+	}
+	if *nt {
+		fmt.Println(auth.NTHash(*password))
+		return nil
 	}
 
 	hasher := &auth.Hasher{Params: auth.DefaultArgon2Params}

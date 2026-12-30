@@ -83,6 +83,10 @@ func (s *CredentialStore) Upsert(ctx context.Context, username, passwordHash, nt
 	return upsertCredential(ctx, s.Pool, username, passwordHash, ntHash, false)
 }
 
+// sambaRID is the RID for the user $1 who has none in credentials: the one they
+// got for a declared NT hash, or a new one.
+const sambaRID = `COALESCE((SELECT r.samba_rid FROM samba_user_rids r WHERE r.username = $1), nextval('samba_rid_seq'))`
+
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
@@ -90,7 +94,7 @@ type execer interface {
 func upsertCredential(ctx context.Context, db execer, username, passwordHash, ntHash string, viaEmail bool) error {
 	_, err := db.Exec(ctx, `
 		INSERT INTO credentials (username, password_hash, nt_hash, samba_rid, password_set_at, must_reset, set_by_email, updated_at)
-		VALUES ($1, $2, $3, nextval('samba_rid_seq'), now(), false, $4, now())
+		VALUES ($1, $2, $3, `+sambaRID+`, now(), false, $4, now())
 		ON CONFLICT (username) DO UPDATE
 		SET password_hash = EXCLUDED.password_hash,
 		    nt_hash = EXCLUDED.nt_hash,
@@ -112,7 +116,7 @@ func (s *CredentialStore) SetNTHashIfMissing(ctx context.Context, username, ntHa
 	_, err := s.Pool.Exec(ctx, `
 		UPDATE credentials
 		SET nt_hash = $2,
-		    samba_rid = COALESCE(samba_rid, nextval('samba_rid_seq')),
+		    samba_rid = COALESCE(samba_rid, `+sambaRID+`),
 		    updated_at = now()
 		WHERE username = $1 AND nt_hash IS NULL`,
 		username, ntHash)
@@ -140,4 +144,39 @@ func (s *CredentialStore) AllSambaCredentials(ctx context.Context) (map[string]S
 		out[username] = SambaCredential{NTHash: ntHash, RID: rid, PasswordSetAt: passwordSetAt}
 	}
 	return out, rows.Err()
+}
+
+// EnsureSambaRIDs is AllSambaCredentials for users whose NT hash is declared
+// rather than stored: it returns their RIDs, assigning those that are missing.
+// PasswordSetAt is when that was, for lack of knowing when they chose their
+// password.
+func (s *CredentialStore) EnsureSambaRIDs(ctx context.Context, usernames []string) (map[string]SambaCredential, error) {
+	out, err := s.sambaRIDs(ctx, usernames)
+	if err != nil || len(out) == len(usernames) {
+		return out, err
+	}
+	if _, err := s.Pool.Exec(ctx, `
+		INSERT INTO samba_user_rids (username, samba_rid)
+		SELECT n, COALESCE((SELECT c.samba_rid FROM credentials c WHERE c.username = n), nextval('samba_rid_seq'))
+		FROM unnest($1::text[]) AS n
+		WHERE NOT EXISTS (SELECT 1 FROM samba_user_rids r WHERE r.username = n)
+		ON CONFLICT DO NOTHING`, usernames); err != nil {
+		return nil, err
+	}
+	return s.sambaRIDs(ctx, usernames)
+}
+
+func (s *CredentialStore) sambaRIDs(ctx context.Context, usernames []string) (map[string]SambaCredential, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT username, samba_rid, created_at FROM samba_user_rids WHERE username = ANY($1)`, usernames)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]SambaCredential, len(usernames))
+	var username string
+	var c SambaCredential
+	_, err = pgx.ForEachRow(rows, []any{&username, &c.RID, &c.PasswordSetAt}, func() error {
+		out[username] = c
+		return nil
+	})
+	return out, err
 }

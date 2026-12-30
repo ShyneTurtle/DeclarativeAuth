@@ -45,6 +45,10 @@
 #                     init-container-that-runs-admin-set-password: mount the secret, point this at
 #                     it, done. Hot-reloads like everything else here; a relative path resolves
 #                     against this identity directory. Mutually exclusive with passwordHash.
+#   ntHash            optional hash for Samba file shares (generate with `declarativeauth admin
+#                     hash-password -nt`, keep the quotes), used instead of the one derived from the
+#                     user's password. As good as the password itself to whoever reads it.
+#   ntHashFile        same as ntHash, but read from a file, like passwordHashFile.
 #   customAttribute   optional map of arbitrary out-of-schema LDAP attributes to set directly on
 #                     this user's own entry (e.g. a phone number).
 #                     Each value may be a single string/number/boolean, or a list of them for a

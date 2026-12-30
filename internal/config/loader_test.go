@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -623,5 +624,47 @@ users:
 	}
 	if len(snap.Users) != 1 {
 		t.Fatalf("expected exactly 1 user (no duplicate via ..data traversal), got %d: %+v", len(snap.Users), snap.Users)
+	}
+}
+
+func TestLoadIdentity_NTHash(t *testing.T) {
+	const hash = "8846F7EAEE8FB117AD06BDD830B7586C"
+	load := func(fields string) (string, error) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "nt.hash"), []byte(hash+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeUsersYAML(t, dir, "apiVersion: declarativeauth.io/v1\nkind: UserList\nusers:\n  - {username: scanner, "+fields+"}\n")
+		snap, err := LoadIdentity(dir)
+		if err != nil {
+			return "", err
+		}
+		return snap.Users["scanner"].NTHash, nil
+	}
+	for _, ok := range []string{
+		`ntHash: "` + hash + `"`,
+		`ntHash: "` + strings.ToLower(hash) + `"`,
+		`ntHashFile: nt.hash`,
+		`ntHash: "` + hash + `", passwordHash: "` + testHash + `"`,
+	} {
+		if got, err := load(ok); err != nil || got != hash {
+			t.Errorf("%s: got %q, %v", ok, got, err)
+		}
+	}
+	for _, bad := range []string{
+		`ntHash: "` + hash + `", ntHashFile: nt.hash`,
+		`ntHashFile: missing.hash`,
+		`ntHash: "8846F7"`,
+		`ntHash: "my password"`,
+		`ntHash: 12345678901234567890123456789012`,   // read as a number
+		`ntHash: 1234567890123456789012345678E012`,   // same
+		`ntHash: "31D6CFE0D16AE931B73C59D7E0C089C0"`, // the empty password's
+	} {
+		got, err := load(bad)
+		if err == nil {
+			t.Errorf("%s: accepted as %q", bad, got)
+		} else if strings.Contains(err.Error(), "my password") {
+			t.Errorf("the value is in the error: %v", err)
+		}
 	}
 }

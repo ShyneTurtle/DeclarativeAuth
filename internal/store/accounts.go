@@ -198,6 +198,7 @@ func purgeAccount(ctx context.Context, tx pgx.Tx, username string) error {
 		`DELETE FROM sessions WHERE username = $1`,
 		`DELETE FROM oidc_authorization_codes WHERE username = $1`,
 		`DELETE FROM credentials WHERE username = $1`,
+		`DELETE FROM samba_user_rids WHERE username = $1`,
 		`DELETE FROM password_reset_tokens WHERE username = $1`,
 		`DELETE FROM webauthn_credentials WHERE username = $1`,
 		`DELETE FROM user_totp WHERE username = $1`,

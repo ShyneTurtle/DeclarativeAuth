@@ -37,6 +37,7 @@ users:
 | `memberOfGroups` | Groups the user is directly in. |
 | `mfaEnabled` | `true` requires a second factor at login. |
 | `passwordHash`, `passwordHashFile` | See [service accounts](#service-accounts). |
+| `ntHash`, `ntHashFile` | Password for Samba file shares, see [Samba](samba.md#declaring-the-hash). |
 | `customAttribute` | Extra LDAP attributes, such as a phone number. |
 
 **Setting a password.** The user can go through "Forgot password?" on the login

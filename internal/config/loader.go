@@ -130,7 +130,15 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 				}
 				rawBytes = append(rawBytes, hashSourceBytes...)
 				if u.PasswordHashFile != "" {
-					hashFiles = append(hashFiles, passwordHashPath(dir, u.PasswordHashFile))
+					hashFiles = append(hashFiles, secretPath(dir, u.PasswordHashFile))
+				}
+				ntHash, hashSourceBytes, err := resolveNTHash(dir, f, u)
+				if err != nil {
+					return nil, err
+				}
+				rawBytes = append(rawBytes, hashSourceBytes...)
+				if u.NTHashFile != "" {
+					hashFiles = append(hashFiles, secretPath(dir, u.NTHashFile))
 				}
 				customAttr, err := normalizeCustomAttributes(f, fmt.Sprintf("user %q customAttribute", u.Username), u.CustomAttribute)
 				if err != nil {
@@ -146,6 +154,7 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 					MemberOfGroups:   withoutDuplicates(u.MemberOfGroups),
 					MFAEnabled:       u.MFAEnabled,
 					PasswordHash:     passwordHash,
+					NTHash:           ntHash,
 					CustomAttributes: customAttr,
 				}
 			}
@@ -290,7 +299,7 @@ func resolvePasswordHash(dir, f string, u UserSpec) (hash string, raw []byte, er
 		return u.PasswordHash, []byte(u.PasswordHash), nil
 	}
 	if u.PasswordHashFile != "" {
-		b, err := os.ReadFile(passwordHashPath(dir, u.PasswordHashFile))
+		b, err := os.ReadFile(secretPath(dir, u.PasswordHashFile))
 		if err != nil {
 			return "", nil, fmt.Errorf("%s: user %q passwordHashFile %s: %w", f, u.Username, u.PasswordHashFile, err)
 		}
@@ -303,7 +312,29 @@ func resolvePasswordHash(dir, f string, u UserSpec) (hash string, raw []byte, er
 	return "", nil, nil
 }
 
-func passwordHashPath(dir, file string) string {
+// resolveNTHash is resolvePasswordHash for NTHash/NTHashFile. Its errors leave
+// the value out: it may be a mistyped but nearly usable hash.
+func resolveNTHash(dir, f string, u UserSpec) (hash string, raw []byte, err error) {
+	if u.NTHash != "" && u.NTHashFile != "" {
+		return "", nil, fmt.Errorf("%s: user %q sets both ntHash and ntHashFile, use only one", f, u.Username)
+	}
+	field, value := "ntHash", u.NTHash
+	if u.NTHashFile != "" {
+		field = "ntHashFile " + u.NTHashFile
+		if raw, err = os.ReadFile(secretPath(dir, u.NTHashFile)); err != nil {
+			return "", nil, fmt.Errorf("%s: user %q %s: %w", f, u.Username, field, err)
+		}
+		value = string(raw)
+	} else if value == "" {
+		return "", nil, nil
+	}
+	if hash, err = auth.ParseNTHash(value); err != nil {
+		return "", nil, fmt.Errorf("%s: user %q %s: %w", f, u.Username, field, err)
+	}
+	return hash, raw, nil
+}
+
+func secretPath(dir, file string) string {
 	if filepath.IsAbs(file) {
 		return file
 	}

@@ -3,12 +3,25 @@ package auth
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"unicode/utf16"
 
 	//lint:ignore SA1019 required for Samba/NTLM interop -- see NTHash's doc comment below.
 	"golang.org/x/crypto/md4"
 )
+
+// ParseNTHash checks a hash written by hand and returns it as NTHash would.
+func ParseNTHash(s string) (string, error) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if b, err := hex.DecodeString(s); err != nil || len(b) != md4.Size {
+		return "", errors.New("not an NT hash (32 hexadecimal digits, in quotes)")
+	}
+	if s == NTHash("") {
+		return "", errors.New("the NT hash of an empty password")
+	}
+	return s, nil
+}
 
 // NTHash returns the Samba/NTLM "NT hash" of password: MD4 over its
 // UTF-16LE encoding, hex-encoded uppercase -- the exact value Samba's

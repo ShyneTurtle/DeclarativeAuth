@@ -253,7 +253,7 @@ func (a *Authenticator) verifyPassword(ctx context.Context, identifier, password
 	// this is the only remaining point a plaintext password is available
 	// for an existing account without forcing a reset. A no-op query once
 	// nt_hash is set. Declaratively-hashed accounts (cred == nil here)
-	// never get one -- there is no plaintext to derive it from.
+	// have to declare theirs (identity.User.NTHash).
 	if cred != nil && cred.NTHash == "" {
 		if err := a.Credentials.SetNTHashIfMissing(ctx, username, NTHash(password)); err != nil && a.Logger != nil {
 			a.Logger.Error("failed to backfill samba NT hash", "component", "auth", "username", username, "error", err)

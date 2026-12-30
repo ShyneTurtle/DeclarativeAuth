@@ -86,6 +86,15 @@ type UserSpec struct {
 	// resolved against the identity directory being loaded. Mutually
 	// exclusive with PasswordHash.
 	PasswordHashFile string `json:"passwordHashFile"`
+	// NTHash is the password hash Samba needs (see auth.NTHash), as 32 hex
+	// digits: `declarativeauth admin hash-password -nt` prints it. It takes the
+	// place of the one derived from the user's password, and is the only way for
+	// an account with a PasswordHash to use Samba. Anyone who can read it can log
+	// in to the file shares with it. Mutually exclusive with NTHashFile.
+	NTHash string `json:"ntHash"`
+	// NTHashFile points at a file holding the NT hash, resolved like
+	// PasswordHashFile.
+	NTHashFile string `json:"ntHashFile"`
 	// CustomAttribute declares arbitrary out-of-schema LDAP attributes set
 	// directly on this user's own entry, e.g.:
 	//   customAttribute: { phone: "+1-555-0100" }

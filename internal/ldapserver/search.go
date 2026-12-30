@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -222,6 +223,12 @@ func (h *Handler) sambaContextFor(snap *identity.Snapshot, boundUser string) (sa
 	if h.Credentials != nil {
 		if sc.creds, err = h.Credentials.AllSambaCredentials(ctx); err != nil {
 			err = fmt.Errorf("fetching samba credentials: %w", err)
+		} else if missing := declaredOnly(snap, sc.creds); len(missing) > 0 {
+			var declared map[string]store.SambaCredential
+			if declared, err = h.Credentials.EnsureSambaRIDs(ctx, missing); err != nil {
+				err = fmt.Errorf("assigning samba user RIDs: %w", err)
+			}
+			maps.Copy(sc.creds, declared)
 		}
 	}
 	if err == nil && h.SambaGroups != nil {
@@ -239,6 +246,17 @@ func (h *Handler) sambaContextFor(snap *identity.Snapshot, boundUser string) (sa
 		h.Logger.Error("reading samba data failed", "component", "ldapserver", "error", err)
 	}
 	return sc, err
+}
+
+// declaredOnly lists the users with a declared NT hash and no stored one.
+func declaredOnly(snap *identity.Snapshot, creds map[string]store.SambaCredential) []string {
+	var names []string
+	for name, u := range snap.Users {
+		if _, stored := creds[name]; u.NTHash != "" && !stored {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // entriesFor returns the entries in scope of baseObject, none if it doesn't
@@ -347,7 +365,8 @@ func (h *Handler) usersSubtree(snap *identity.Snapshot, scope int, sc sambaConte
 // or nil if the search isn't privileged or no NT hash has been computed for
 // this user yet (never logged in / never had a password set since the
 // samba-readers-group feature was configured -- see
-// auth.Authenticator.Authenticate's lazy backfill and store.CredentialStore.Upsert).
+// auth.Authenticator.Authenticate's lazy backfill and store.CredentialStore.Upsert)
+// and none is declared.
 func (h *Handler) sambaAttrsFor(username string, u identity.User, sc sambaContext) *SambaUserAttrs {
 	if !sc.privileged {
 		return nil
@@ -360,6 +379,9 @@ func (h *Handler) sambaAttrsFor(username string, u identity.User, sc sambaContex
 		// Their password is the one in the YAML. The stored hash is what they
 		// had before that, which must stop working for Samba too.
 		cred.NTHash = ""
+	}
+	if u.NTHash != "" {
+		cred.NTHash = u.NTHash
 	}
 	return &SambaUserAttrs{
 		SID:             fmt.Sprintf("%s-%d", h.Config.SambaDomainSID, cred.RID),

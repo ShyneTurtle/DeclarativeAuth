@@ -62,6 +62,9 @@ type User struct {
 	// (LDAP service/bind accounts, CI users) rather than a person who'd want
 	// self-service password changes.
 	PasswordHash string
+	// NTHash is the declared hash for Samba, uppercase, or empty to use the one
+	// derived from the user's password.
+	NTHash string
 	// CustomAttributes are arbitrary out-of-schema LDAP attributes declared
 	// directly on this user (e.g. a phone number), keyed by attribute name.
 	// See Group.UserCustomAttributes for the group-pushed equivalent and
@@ -149,7 +152,8 @@ type Snapshot struct {
 	CustomAttributeConflicts []string
 	LoadedAt                 time.Time
 	SourceHash               string
-	// PasswordHashFiles are the files users' password hashes were read from.
+	// PasswordHashFiles are the files users' password and NT hashes were read
+	// from.
 	PasswordHashFiles []string
 }
 
