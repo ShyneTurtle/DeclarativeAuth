@@ -127,6 +127,8 @@ func (h *Handler) audit(ctx context.Context, username string, success bool, sour
 	if h.Audit == nil {
 		return
 	}
+	// Given an email address, still record it with the account's other events.
+	username, _ = h.Snapshot().ResolveIdentifier(username)
 	event := "verify_failure"
 	if success {
 		event = "verify_success"

@@ -171,6 +171,9 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			SambaGroups:   &store.SambaGroupStore{Pool: pool},
 			Logger:        logger,
 			OnBind: func(username string, success bool, sourceIP, reason string) {
+				// Given an email address, still record it with the account's
+				// other events.
+				username, _ = holder.Get().ResolveIdentifier(username)
 				eventType := "ldap_bind_failure"
 				if success {
 					eventType = "ldap_bind_success"
