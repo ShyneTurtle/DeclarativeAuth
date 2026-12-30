@@ -5,12 +5,15 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -34,6 +37,31 @@ var DefaultArgon2Params = Argon2Params{
 	KeyLength:   32,
 }
 
+// hashSlots bounds how many passwords are hashed at once: each one needs
+// Argon2Params.Memory (19 MiB) for its duration, so a burst of logins could
+// otherwise exhaust the container's memory.
+var hashSlots = make(chan struct{}, 2)
+
+// hashSlotWait is how long a login waits for its turn.
+const hashSlotWait = 10 * time.Second
+
+// ErrBusy is returned when too many other logins are being checked.
+var ErrBusy = errors.New("too many simultaneous password checks")
+
+// acquireHashSlot waits for a slot; release must be called once done.
+func acquireHashSlot(ctx context.Context) (release func(), err error) {
+	timer := time.NewTimer(hashSlotWait)
+	defer timer.Stop()
+	select {
+	case hashSlots <- struct{}{}:
+		return func() { <-hashSlots }, nil
+	case <-timer.C:
+		return nil, ErrBusy
+	case <-ctx.Done():
+		return nil, ErrBusy
+	}
+}
+
 // Hasher hashes and verifies passwords using Argon2id.
 type Hasher struct {
 	Params Argon2Params
@@ -52,7 +80,7 @@ type Hasher struct {
 // password.
 func (h *Hasher) Dummy() string {
 	h.dummyOnce.Do(func() {
-		hash, err := h.Hash("dummy-password-for-constant-cost-comparison")
+		hash, err := h.hash("dummy-password-for-constant-cost-comparison")
 		if err == nil {
 			h.dummyHash = hash
 		}
@@ -62,6 +90,15 @@ func (h *Hasher) Dummy() string {
 
 // Hash returns a PHC-formatted argon2id hash string.
 func (h *Hasher) Hash(password string) (string, error) {
+	release, err := acquireHashSlot(context.Background())
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return h.hash(password)
+}
+
+func (h *Hasher) hash(password string) (string, error) {
 	salt := make([]byte, h.Params.SaltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -78,6 +115,16 @@ func (h *Hasher) Hash(password string) (string, error) {
 // Verify checks password against an encoded hash using a constant-time
 // comparison, resistant to timing side-channels.
 func (h *Hasher) Verify(password, encoded string) (bool, error) {
+	release, err := acquireHashSlot(context.Background())
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return h.verify(password, encoded)
+}
+
+// verify is Verify for a caller that already holds a hash slot.
+func (h *Hasher) verify(password, encoded string) (bool, error) {
 	params, salt, key, err := decodeHash(encoded)
 	if err != nil {
 		return false, err
@@ -115,6 +162,25 @@ func decodeHash(encoded string) (Argon2Params, []byte, []byte, error) {
 		return Argon2Params{}, nil, nil, err
 	}
 	key, err := base64.RawStdEncoding.DecodeString(parts[5])
+	if err != nil {
+		return Argon2Params{}, nil, nil, err
+	}
+	// argon2.IDKey panics on, or silently accepts, parameters that make no
+	// sense; the upper bounds stop a typo from taking the server down.
+	switch {
+	case version != argon2.Version:
+		err = fmt.Errorf("unsupported argon2 version %d", version)
+	case p.Iterations < 1 || p.Iterations > 100:
+		err = fmt.Errorf("iterations (t) must be between 1 and 100")
+	case p.Parallelism < 1:
+		err = fmt.Errorf("parallelism (p) must be at least 1")
+	case p.Memory < 8*uint32(p.Parallelism) || p.Memory > 256*1024:
+		err = fmt.Errorf("memory (m) must be between 8 KiB per thread and 256 MiB")
+	case len(salt) < 8:
+		err = fmt.Errorf("salt is shorter than 8 bytes")
+	case len(key) < 16 || len(key) > 128:
+		err = fmt.Errorf("hash must be between 16 and 128 bytes long")
+	}
 	if err != nil {
 		return Argon2Params{}, nil, nil, err
 	}

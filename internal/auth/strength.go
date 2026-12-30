@@ -3,6 +3,7 @@ package auth
 import (
 	"fmt"
 	"math"
+	"unicode/utf8"
 )
 
 // PasswordPolicy sets the minimum requirements a new password must meet.
@@ -38,7 +39,7 @@ func (p PasswordPolicy) Validate(password string) error {
 	if minLength == 0 {
 		minLength = 8
 	}
-	if len(password) < minLength {
+	if utf8.RuneCountInString(password) < minLength {
 		return &PolicyError{TooShort: true, MinLength: minLength}
 	}
 	minStrength := p.MinStrength

@@ -23,11 +23,6 @@ const maxMFAAttempts = 5
 // generalized to avoid leaking state to an attacker.
 var ErrChallengeNotFound = errors.New("mfa challenge not found or expired")
 
-// ErrInvalidCode is returned by EmailChallengeStore.Verify when the
-// challenge exists and still has attempts remaining, but the submitted code
-// doesn't match.
-var ErrInvalidCode = errors.New("invalid code")
-
 // UserMFASettingsStore persists each user's own self-service email-MFA
 // preference -- the non-declarative half of MFA enforcement. See
 // auth.MFAPolicy, which ORs this against the declarative group/user
@@ -81,6 +76,14 @@ type EmailChallenge struct {
 	// challenge (false while the user is still on the authenticator-app
 	// default).
 	EmailSent bool
+
+	codeHash string
+}
+
+// MatchesCode reports whether codeHash is the hash of the emailed code. Only
+// meaningful on a challenge returned by Reserve.
+func (c *EmailChallenge) MatchesCode(codeHash string) bool {
+	return c.EmailSent && subtle.ConstantTimeCompare([]byte(c.codeHash), []byte(codeHash)) == 1
 }
 
 const (
@@ -102,51 +105,22 @@ func (s *EmailChallengeStore) Create(ctx context.Context, id, username, codeHash
 	return err
 }
 
-// Verify checks codeHash against the stored challenge, consuming it
-// (one-time use) on success. On a wrong code it increments the attempt
-// counter and returns ErrInvalidCode, until maxMFAAttempts is reached, at
-// which point (and after expiry, or if the id is unknown/already consumed)
-// it returns ErrChallengeNotFound instead -- so a caller can't distinguish
-// "wrong code, try again" from "this challenge is now dead" beyond what
-// ErrInvalidCode already conveys.
-func (s *EmailChallengeStore) Verify(ctx context.Context, id, codeHash string) (*EmailChallenge, error) {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
+// Reserve takes one attempt out of the challenge's budget and returns the
+// challenge to check a code against. Taking the attempt before the check means
+// parallel requests can't get more guesses than the budget allows. It returns
+// ErrChallengeNotFound for an unknown, expired, consumed or exhausted
+// challenge, or one at another stage, without saying which.
+func (s *EmailChallengeStore) Reserve(ctx context.Context, id, stage string) (*EmailChallenge, error) {
 	var ch EmailChallenge
-	var storedHash string
-	var attempts int
-	err = tx.QueryRow(ctx, `
-		SELECT username, code_hash, return_to, stage, email_sent, attempts FROM mfa_email_challenges
-		WHERE id = $1 AND stage = 'verify' AND consumed_at IS NULL AND expires_at > now()
-		FOR UPDATE`, id).Scan(&ch.Username, &storedHash, &ch.ReturnTo, &ch.Stage, &ch.EmailSent, &attempts)
+	err := s.Pool.QueryRow(ctx, `
+		UPDATE mfa_email_challenges SET attempts = attempts + 1
+		WHERE id = $1 AND stage = $2 AND consumed_at IS NULL AND expires_at > now() AND attempts < $3
+		RETURNING username, return_to, stage, email_sent, code_hash`,
+		id, stage, maxMFAAttempts).Scan(&ch.Username, &ch.ReturnTo, &ch.Stage, &ch.EmailSent, &ch.codeHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrChallengeNotFound
 	}
 	if err != nil {
-		return nil, err
-	}
-	if attempts >= maxMFAAttempts {
-		return nil, ErrChallengeNotFound
-	}
-
-	if subtle.ConstantTimeCompare([]byte(storedHash), []byte(codeHash)) != 1 {
-		if _, err := tx.Exec(ctx, `UPDATE mfa_email_challenges SET attempts = attempts + 1 WHERE id = $1`, id); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		return nil, ErrInvalidCode
-	}
-
-	if _, err := tx.Exec(ctx, `UPDATE mfa_email_challenges SET consumed_at = now() WHERE id = $1`, id); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &ch, nil
@@ -169,17 +143,17 @@ func (s *EmailChallengeStore) Peek(ctx context.Context, id string) (*EmailChalle
 	return &ch, nil
 }
 
-// RecordFailure counts a wrong code against a challenge's attempt budget,
-// for second factors verified outside Verify (the authenticator app).
-func (s *EmailChallengeStore) RecordFailure(ctx context.Context, id string) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE mfa_email_challenges SET attempts = attempts + 1 WHERE id = $1`, id)
-	return err
-}
-
-// Consume marks a challenge used, so its cookie can't be replayed.
+// Consume marks a challenge used, so its cookie can't be replayed. It returns
+// ErrChallengeNotFound if another request consumed it first.
 func (s *EmailChallengeStore) Consume(ctx context.Context, id string) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE mfa_email_challenges SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL`, id)
-	return err
+	tag, err := s.Pool.Exec(ctx, `UPDATE mfa_email_challenges SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrChallengeNotFound
+	}
+	return nil
 }
 
 // Delete removes a challenge outright, used when superseding it with a

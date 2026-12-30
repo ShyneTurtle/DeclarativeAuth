@@ -15,7 +15,7 @@ type LockoutStore struct {
 	Pool *pgxpool.Pool
 }
 
-// LockoutParams are the configurable backoff parameters (Section 6b).
+// LockoutParams are the configurable backoff parameters.
 type LockoutParams struct {
 	Threshold   int
 	BackoffBase time.Duration
@@ -39,46 +39,60 @@ func (s *LockoutStore) IsLocked(ctx context.Context, key string) (bool, error) {
 
 // RecordFailure increments the failure counter for key and computes a new
 // locked_until using exponential backoff with a cap, resetting the counter
-// first if the last failure fell outside the configured window.
-func (s *LockoutStore) RecordFailure(ctx context.Context, key string, p LockoutParams) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+// first if the last failure fell outside the configured window. It reports
+// whether key is locked out as a result.
+func (s *LockoutStore) RecordFailure(ctx context.Context, key string, p LockoutParams) (locked bool, err error) {
+	_, locked, err = s.count(ctx, key, p, false)
+	return locked, err
+}
 
-	var count int
-	var lastFailure time.Time
-	err = tx.QueryRow(ctx,
-		`SELECT failure_count, last_failure_at FROM login_lockouts WHERE lockout_key = $1 FOR UPDATE`,
-		key).Scan(&count, &lastFailure)
-	now := time.Now()
-	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
+// Reserve counts an attempt before it is made, and reports whether it may
+// proceed. Unlike IsLocked followed by RecordFailure, any number of parallel
+// requests get no more attempts than the same requests sent one by one.
+// Call Reset once an attempt succeeds.
+func (s *LockoutStore) Reserve(ctx context.Context, key string, p LockoutParams) (bool, error) {
+	allowed, _, err := s.count(ctx, key, p, true)
+	return allowed, err
+}
+
+func (s *LockoutStore) count(ctx context.Context, key string, p LockoutParams, refuseLocked bool) (allowed, locked bool, err error) {
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// Create the row first, so there is always one to lock: otherwise
+		// two simultaneous first failures would count as one.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO login_lockouts (lockout_key, failure_count) VALUES ($1, 0)
+			ON CONFLICT (lockout_key) DO NOTHING`, key); err != nil {
 			return err
 		}
-		count = 0
-	} else if now.Sub(lastFailure) > p.Window {
-		count = 0
-	}
-	count++
-
-	var lockedUntil *time.Time
-	if backoff, locked := ComputeBackoff(count, p); locked {
-		lu := now.Add(backoff)
-		lockedUntil = &lu
-	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO login_lockouts (lockout_key, failure_count, first_failure_at, last_failure_at, locked_until)
-		VALUES ($1, $2, $3, $3, $4)
-		ON CONFLICT (lockout_key) DO UPDATE
-		SET failure_count = $2, last_failure_at = $3, locked_until = $4`,
-		key, count, now, lockedUntil)
-	if err != nil {
+		var count int
+		var lastFailure time.Time
+		var lockedUntil *time.Time
+		if err := tx.QueryRow(ctx,
+			`SELECT failure_count, last_failure_at, locked_until FROM login_lockouts WHERE lockout_key = $1 FOR UPDATE`,
+			key).Scan(&count, &lastFailure, &lockedUntil); err != nil {
+			return err
+		}
+		now := time.Now()
+		if refuseLocked && lockedUntil != nil && lockedUntil.After(now) {
+			return nil
+		}
+		allowed = true
+		if now.Sub(lastFailure) > p.Window {
+			count = 0
+		}
+		count++
+		lockedUntil = nil
+		var backoff time.Duration
+		if backoff, locked = ComputeBackoff(count, p); locked {
+			lu := now.Add(backoff)
+			lockedUntil = &lu
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE login_lockouts SET failure_count = $2, last_failure_at = $3, locked_until = $4
+			WHERE lockout_key = $1`, key, count, now, lockedUntil)
 		return err
-	}
-	return tx.Commit(ctx)
+	})
+	return allowed && err == nil, locked, err
 }
 
 // Reset clears the lockout counter for key, called on successful auth.
@@ -103,7 +117,10 @@ func ComputeBackoff(count int, p LockoutParams) (time.Duration, bool) {
 	if count <= p.Threshold {
 		return 0, false
 	}
-	backoff := p.BackoffBase * time.Duration(1<<uint(count-p.Threshold-1))
+	backoff := p.BackoffBase
+	for i := p.Threshold + 1; i < count && backoff < p.BackoffMax; i++ {
+		backoff *= 2
+	}
 	if backoff > p.BackoffMax || backoff <= 0 {
 		backoff = p.BackoffMax
 	}

@@ -81,6 +81,7 @@ func (h *Handler) handleVerify(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var ae *auth.AuthError
 		if errors.As(err, &ae) {
+			h.audit(ctx, callerName, false, sourceIP, "caller: "+string(ae.Reason))
 			writeJSON(w, http.StatusUnauthorized, response{Reason: "caller_auth_failed"})
 			return
 		}
@@ -88,6 +89,7 @@ func (h *Handler) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.CallerGroup == "" || !h.Snapshot().IsMemberOf(caller.Username, h.CallerGroup) {
+		h.audit(ctx, caller.Username, false, sourceIP, "caller: not in "+h.CallerGroup)
 		writeJSON(w, http.StatusForbidden, response{Reason: "caller_not_allowed"})
 		return
 	}
@@ -99,7 +101,9 @@ func (h *Handler) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.Authenticator.AuthenticateWithCode(ctx, req.Username, req.Password, req.Code, sourceIP)
+	// Without a source address: it is the calling service's, so one user
+	// mistyping their password would count against everyone else using it.
+	res, err := h.Authenticator.AuthenticateWithCode(ctx, req.Username, req.Password, req.Code, "")
 	if err != nil {
 		var ae *auth.AuthError
 		if errors.As(err, &ae) {

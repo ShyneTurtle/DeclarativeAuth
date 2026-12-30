@@ -30,6 +30,10 @@ type RateLimiter struct {
 	// vice versa. Empty by default, matching the pre-existing "user:"/"ip:"
 	// key format already persisted for login lockouts.
 	KeyPrefix string
+
+	// OnLockout, if set, is told when a failure locks something out:
+	// dimension is "account" or "ip".
+	OnLockout func(dimension string)
 }
 
 func (r *RateLimiter) userKey(username string) string { return r.KeyPrefix + "user:" + username }
@@ -54,31 +58,32 @@ func (r *RateLimiter) IsLocked(ctx context.Context, username, sourceIP string) (
 // RecordFailure increments whichever dimensions are enabled.
 func (r *RateLimiter) RecordFailure(ctx context.Context, username, sourceIP string) error {
 	if username != "" && r.Params.Threshold > 0 {
-		if err := r.Lockouts.RecordFailure(ctx, r.userKey(username), r.Params); err != nil {
+		if err := r.recordFailure(ctx, "account", r.userKey(username), r.Params); err != nil {
 			return err
 		}
 	}
 	if sourceIP != "" && r.IPParams.Threshold > 0 {
-		if err := r.Lockouts.RecordFailure(ctx, r.ipKey(sourceIP), r.IPParams); err != nil {
-			return err
-		}
+		return r.recordFailure(ctx, "ip", r.ipKey(sourceIP), r.IPParams)
 	}
 	return nil
 }
 
-// RecordSuccess clears whichever dimensions are enabled.
+func (r *RateLimiter) recordFailure(ctx context.Context, dimension, key string, p store.LockoutParams) error {
+	locked, err := r.Lockouts.RecordFailure(ctx, key, p)
+	if locked && err == nil && r.OnLockout != nil {
+		r.OnLockout(dimension)
+	}
+	return err
+}
+
+// RecordSuccess clears the account dimension. The IP dimension is left to
+// expire (see LockoutParams.Window): an attacker with one valid account could
+// otherwise log in to it now and then to keep attacking all the others.
 func (r *RateLimiter) RecordSuccess(ctx context.Context, username, sourceIP string) error {
-	if username != "" && r.Params.Threshold > 0 {
-		if err := r.Lockouts.Reset(ctx, r.userKey(username)); err != nil {
-			return err
-		}
+	if username == "" || r.Params.Threshold <= 0 {
+		return nil
 	}
-	if sourceIP != "" && r.IPParams.Threshold > 0 {
-		if err := r.Lockouts.Reset(ctx, r.ipKey(sourceIP)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.Lockouts.Reset(ctx, r.userKey(username))
 }
 
 // ParamsFromConfig converts config duration fields into store.LockoutParams.

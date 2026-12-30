@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -75,18 +76,30 @@ func (s *CredentialStore) Get(ctx context.Context, username string) (*Credential
 // used, so a password change on a user that already has a RID still burns
 // a sequence value; that just leaves a gap in the RID space, which is
 // harmless (Windows/Samba SIDs are not required to be contiguous).
+//
+// This alone doesn't sign anyone out: use AccountStore.ChangePassword to change
+// the password of an account that may be in use.
 func (s *CredentialStore) Upsert(ctx context.Context, username, passwordHash, ntHash string) error {
-	_, err := s.Pool.Exec(ctx, `
-		INSERT INTO credentials (username, password_hash, nt_hash, samba_rid, password_set_at, must_reset, updated_at)
-		VALUES ($1, $2, $3, nextval('samba_rid_seq'), now(), false, now())
+	return upsertCredential(ctx, s.Pool, username, passwordHash, ntHash, false)
+}
+
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func upsertCredential(ctx context.Context, db execer, username, passwordHash, ntHash string, viaEmail bool) error {
+	_, err := db.Exec(ctx, `
+		INSERT INTO credentials (username, password_hash, nt_hash, samba_rid, password_set_at, must_reset, set_by_email, updated_at)
+		VALUES ($1, $2, $3, nextval('samba_rid_seq'), now(), false, $4, now())
 		ON CONFLICT (username) DO UPDATE
 		SET password_hash = EXCLUDED.password_hash,
 		    nt_hash = EXCLUDED.nt_hash,
 		    samba_rid = COALESCE(credentials.samba_rid, EXCLUDED.samba_rid),
 		    password_set_at = now(),
 		    must_reset = false,
+		    set_by_email = EXCLUDED.set_by_email,
 		    updated_at = now()`,
-		username, passwordHash, ntHash)
+		username, passwordHash, ntHash, viaEmail)
 	return err
 }
 

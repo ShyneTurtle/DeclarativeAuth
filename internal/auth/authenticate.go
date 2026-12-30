@@ -50,8 +50,9 @@ type Authenticator struct {
 
 	// MFA and TOTP back AuthenticateWithCode only (plain Authenticate
 	// ignores them): the credential-verification API.
-	MFA  *MFAPolicy
-	TOTP TOTPVerifier
+	MFA        *MFAPolicy
+	TOTP       TOTPVerifier
+	MFALimiter *MFALimiter
 }
 
 // TOTPVerifier checks a one-time code for a user, consuming it on success.
@@ -71,13 +72,47 @@ type TOTPVerifier interface {
 // alternating between a user's username and email must not get separate
 // lockout budgets for each.
 func (a *Authenticator) Authenticate(ctx context.Context, identifier, password, sourceIP string) (*Result, error) {
+	release, err := a.begin(ctx, identifier, sourceIP)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return a.authenticate(ctx, identifier, password, sourceIP)
+}
+
+// begin turns away a locked-out caller at once, then waits for a hash slot.
+//
+// The slot is held from the lockout check to the recording of the result, not
+// just while hashing: attempts made in parallel then can't all pass the check
+// before any of them is counted, beyond the couple that run at a time.
+func (a *Authenticator) begin(ctx context.Context, identifier, sourceIP string) (release func(), err error) {
+	username, _ := a.Snapshot().ResolveIdentifier(identifier)
+	if err := a.checkLockout(ctx, username, sourceIP); err != nil {
+		return nil, err
+	}
+	return acquireHashSlot(ctx)
+}
+
+func (a *Authenticator) checkLockout(ctx context.Context, username, sourceIP string) error {
+	if a.RateLimiter == nil {
+		return nil
+	}
+	locked, err := a.RateLimiter.IsLocked(ctx, username, sourceIP)
+	if err != nil {
+		return err
+	}
+	if locked {
+		return &AuthError{Reason: ReasonLockedOut}
+	}
+	return nil
+}
+
+func (a *Authenticator) authenticate(ctx context.Context, identifier, password, sourceIP string) (*Result, error) {
 	result, err := a.verifyPassword(ctx, identifier, password, sourceIP)
 	if err != nil {
 		return nil, err
 	}
-	if err := a.recordSuccess(ctx, result.Username, sourceIP); err != nil {
-		return nil, err
-	}
+	a.recordSuccess(ctx, result.Username, sourceIP)
 	return result, nil
 }
 
@@ -87,19 +122,25 @@ func (a *Authenticator) Authenticate(ctx context.Context, identifier, password, 
 // addition to their password; everyone else is authenticated exactly as by
 // Authenticate and any code is ignored. A wrong or missing code counts as a
 // login failure against the same lockout budget as a wrong password, and the
-// budget is only reset once both factors pass -- so guessing codes with a
-// known password is rate-limited.
+// budget is only reset once both factors pass. Codes additionally have a
+// budget of their own (MFALimiter), which logging in elsewhere with just the
+// password doesn't reset, and which applies even with the lockout disabled.
 func (a *Authenticator) AuthenticateWithCode(ctx context.Context, identifier, password, code, sourceIP string) (*Result, error) {
+	release, err := a.begin(ctx, identifier, sourceIP)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	username, known := a.Snapshot().ResolveIdentifier(identifier)
 	required := false
 	if known && a.MFA != nil {
-		var err error
 		if required, err = a.MFA.Required(ctx, username); err != nil {
 			return nil, err
 		}
 	}
 	if !required {
-		return a.Authenticate(ctx, identifier, password, sourceIP)
+		return a.authenticate(ctx, identifier, password, sourceIP)
 	}
 
 	result, err := a.verifyPassword(ctx, identifier, password, sourceIP)
@@ -109,6 +150,13 @@ func (a *Authenticator) AuthenticateWithCode(ctx context.Context, identifier, pa
 	if code == "" {
 		a.recordFailure(ctx, username, sourceIP)
 		return nil, &AuthError{Reason: ReasonMFAMissing}
+	}
+	allowed, err := a.MFALimiter.ReserveCode(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, &AuthError{Reason: ReasonLockedOut}
 	}
 	good := false
 	if a.TOTP != nil {
@@ -120,33 +168,33 @@ func (a *Authenticator) AuthenticateWithCode(ctx context.Context, identifier, pa
 		a.recordFailure(ctx, username, sourceIP)
 		return nil, &AuthError{Reason: ReasonBadTOTP}
 	}
-	if err := a.recordSuccess(ctx, result.Username, sourceIP); err != nil {
-		return nil, err
+	if err := a.MFALimiter.Reset(ctx, username); err != nil && a.Logger != nil {
+		a.Logger.Error("failed to reset the MFA attempt counter", "component", "auth", "username", username, "error", err)
 	}
+	a.recordSuccess(ctx, result.Username, sourceIP)
 	return result, nil
 }
 
-func (a *Authenticator) recordSuccess(ctx context.Context, username, sourceIP string) error {
+// recordSuccess clears the account's failure count. If that fails, the login
+// was still valid: the count just lasts until the next one.
+func (a *Authenticator) recordSuccess(ctx context.Context, username, sourceIP string) {
 	if a.RateLimiter == nil {
-		return nil
+		return
 	}
-	return a.RateLimiter.RecordSuccess(ctx, username, sourceIP)
+	if err := a.RateLimiter.RecordSuccess(ctx, username, sourceIP); err != nil && a.Logger != nil {
+		a.Logger.Error("failed to reset the login failure counter", "component", "auth", "username", username, "error", err)
+	}
 }
 
 // verifyPassword is the shared credential check: lockout, enabled flag and
-// password, recording failures but not resetting the lockout on success.
+// password, recording failures but not resetting the lockout on success. The
+// caller must hold a hash slot, see begin.
 func (a *Authenticator) verifyPassword(ctx context.Context, identifier, password, sourceIP string) (*Result, error) {
 	snap := a.Snapshot()
 	username, known := snap.ResolveIdentifier(identifier)
 
-	if a.RateLimiter != nil {
-		locked, err := a.RateLimiter.IsLocked(ctx, username, sourceIP)
-		if err != nil {
-			return nil, err
-		}
-		if locked {
-			return nil, &AuthError{Reason: ReasonLockedOut}
-		}
+	if err := a.checkLockout(ctx, username, sourceIP); err != nil {
+		return nil, err
 	}
 
 	user, ok := snap.Users[username]
@@ -157,12 +205,12 @@ func (a *Authenticator) verifyPassword(ctx context.Context, identifier, password
 		// than "known username, wrong password", a classic timing side
 		// channel an attacker could use to enumerate valid usernames even
 		// though every response body already looks identical.
-		_, _ = a.Hasher.Verify(password, a.Hasher.Dummy())
+		_, _ = a.Hasher.verify(password, a.Hasher.Dummy())
 		a.recordFailure(ctx, username, sourceIP)
 		return nil, &AuthError{Reason: ReasonUnknownUser}
 	}
 	if !user.Enabled {
-		_, _ = a.Hasher.Verify(password, a.Hasher.Dummy())
+		_, _ = a.Hasher.verify(password, a.Hasher.Dummy())
 		a.recordFailure(ctx, username, sourceIP)
 		return nil, &AuthError{Reason: ReasonDisabled}
 	}
@@ -181,7 +229,7 @@ func (a *Authenticator) verifyPassword(ctx context.Context, identifier, password
 		cred, err = a.Credentials.Get(ctx, username)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				_, _ = a.Hasher.Verify(password, a.Hasher.Dummy())
+				_, _ = a.Hasher.verify(password, a.Hasher.Dummy())
 				a.recordFailure(ctx, username, sourceIP)
 				return nil, &AuthError{Reason: ReasonNoCredential}
 			}
@@ -191,7 +239,7 @@ func (a *Authenticator) verifyPassword(ctx context.Context, identifier, password
 		mustReset = cred.MustReset
 	}
 
-	ok, err := a.Hasher.Verify(password, storedHash)
+	ok, err := a.Hasher.verify(password, storedHash)
 	if err != nil {
 		return nil, err
 	}
