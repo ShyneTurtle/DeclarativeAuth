@@ -1,12 +1,13 @@
-// Package mail sends MFA/reset emails over SMTP, with STARTTLS and AUTH
-// used opportunistically (only if the server advertises support), so the
-// same client works against both a real mail relay and a plain local
-// mailcatcher used in dev/CI. It also supports implicit TLS ("SMTPS",
+// Package mail sends MFA/reset emails over SMTP, with STARTTLS and AUTH used
+// if the server advertises them. Unless Config.AllowPlaintext is set, a relay
+// that doesn't offer STARTTLS is refused: anybody on the path could otherwise
+// hide the offer and read the reset links. It also supports implicit TLS ("SMTPS",
 // conventionally port 465) for relays that don't offer STARTTLS.
 package mail
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"mime"
 	"mime/quotedprintable"
@@ -18,6 +19,10 @@ import (
 )
 
 const defaultTimeout = 10 * time.Second
+
+// ErrNoTLS is returned rather than sending an email readable by anyone between
+// here and the relay.
+var ErrNoTLS = errors.New("the SMTP server doesn't offer STARTTLS, so the email was not sent: set DECLARATIVEAUTH_SMTP_REQUIRE_TLS=false if the network up to it is trusted, or DECLARATIVEAUTH_SMTP_IMPLICIT_TLS=true if it expects TLS from the start")
 
 // Config holds SMTP connection settings.
 type Config struct {
@@ -56,15 +61,27 @@ type Config struct {
 	// vulnerable to MITM, so prefer fixing the cert/trust store instead
 	// wherever that's an option.
 	InsecureSkipVerify bool
+	// AllowPlaintext sends unencrypted to a relay without STARTTLS.
+	AllowPlaintext bool
 }
 
 // Client sends plain+HTML emails via SMTP.
 type Client struct {
 	Config Config
+	// OnSend, if set, is told the outcome of every email.
+	OnSend func(purpose string, err error)
 }
 
-// Send connects, opportunistically STARTTLS/AUTHs, and delivers a single
-// message. Opens a new connection per send (low expected volume: MFA/reset
+// send is Send, reporting to OnSend.
+func (c *Client) send(purpose, to, subject, textBody, htmlBody string) error {
+	err := c.Send(to, subject, textBody, htmlBody)
+	if c.OnSend != nil {
+		c.OnSend(purpose, err)
+	}
+	return err
+}
+
+// Send connects, STARTTLS/AUTHs as offered, and delivers a single message. Opens a new connection per send (low expected volume: MFA/reset
 // emails are not bulk mail).
 func (c *Client) Send(to, subject, textBody, htmlBody string) error {
 	addr := net.JoinHostPort(c.Config.Host, strconv.Itoa(c.Config.Port))
@@ -113,6 +130,8 @@ func (c *Client) Send(to, subject, textBody, htmlBody string) error {
 			if err := client.StartTLS(c.tlsConfig()); err != nil {
 				return fmt.Errorf("starttls: %w", err)
 			}
+		} else if !c.Config.AllowPlaintext {
+			return ErrNoTLS
 		}
 	}
 

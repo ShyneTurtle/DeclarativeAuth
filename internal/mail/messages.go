@@ -20,7 +20,7 @@ func (c *Client) SendReset(l *i18n.Locale, to, link string, ttl time.Duration) e
 		paragraph(`<a href="`+html.EscapeString(link)+`">`+html.EscapeString(l.T("mail.reset_link"))+`</a>`) +
 		paragraph(html.EscapeString(expires)) +
 		paragraph(html.EscapeString(l.T("mail.reset_ignore")))
-	return c.Send(to, l.T("mail.reset_subject", c.Config.AppName), text, body)
+	return c.send("reset", to, l.T("mail.reset_subject", c.Config.AppName), text, body)
 }
 
 // SendMFACode emails a one-time email-MFA verification code, sent after a
@@ -28,7 +28,7 @@ func (c *Client) SendReset(l *i18n.Locale, to, link string, ttl time.Duration) e
 // self-enabled) email-based MFA.
 func (c *Client) SendMFACode(l *i18n.Locale, to, code string) error {
 	intro := l.T("mail.code")
-	return c.Send(to, l.T("mail.code_subject", c.Config.AppName),
+	return c.send("mfa", to, l.T("mail.code_subject", c.Config.AppName),
 		intro+" "+code,
 		paragraph(html.EscapeString(intro)+" <strong>"+html.EscapeString(code)+"</strong>"))
 }
@@ -37,7 +37,7 @@ func (c *Client) SendMFACode(l *i18n.Locale, to, code string) error {
 // test page to verify SMTP configuration without needing a real reset flow.
 func (c *Client) SendTest(l *i18n.Locale, to string) error {
 	msg := l.T("mail.test", c.Config.AppName)
-	return c.Send(to, l.T("mail.test_subject", c.Config.AppName), msg, paragraph(html.EscapeString(msg)))
+	return c.send("test", to, l.T("mail.test_subject", c.Config.AppName), msg, paragraph(html.EscapeString(msg)))
 }
 
 func paragraph(inner string) string { return "<p>" + inner + "</p>\n" }
