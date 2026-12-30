@@ -72,6 +72,36 @@ It is picked up automatically. Keys ending in `.one`/`.other` are plural forms;
 add `.few`, `.many`... if the language has them. `go test ./internal/i18n` reports
 missing or mismatched messages.
 
+## Where things are
+
+```
+cmd/declarativeauth   command line
+internal/server       starts everything and connects it together
+internal/config       reads the YAML files and environment variables
+internal/identity     users and groups, nested groups
+internal/auth         checks passwords, MFA rules, lockouts
+internal/store        Postgres: passwords, sessions, audit log, migrations
+internal/ldapserver   LDAP server
+internal/oidcserver   OIDC provider
+internal/verifyapi    verify API
+internal/web          login, password reset, passkeys, account page
+internal/admin        admin page, config editor
+internal/appshell     page layout shared by web and admin
+internal/branding     name, logo, favicon
+internal/i18n         translations
+internal/mail         sending emails
+internal/tls          certificates
+internal/totp         authenticator app codes
+internal/qr           QR codes
+internal/metrics      Prometheus metrics
+test/integration      tests with a real database, mail server and LDAP client
+deploy/dev            development container
+```
+
+LDAP, the web login and the verify API all check passwords through
+`internal/auth`, and all take groups from the same `identity.Snapshot`. Keep it that
+way, so that they never disagree.
+
 ## Code conventions
 
 - No comments explaining *what* code does when names already convey it;
