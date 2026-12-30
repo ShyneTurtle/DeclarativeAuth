@@ -43,7 +43,7 @@ func newHAInstance(t *testing.T, dsn string, rpID string, rpOrigins []string) st
 		Database: config.DatabaseConfig{DSN: dsn, MaxConns: 5},
 		LDAP:     config.LDAPConfig{ListenAddr: ldapAddr, BaseDN: "dc=example,dc=com"},
 		OIDC: config.OIDCConfig{
-			Issuer:              "http://" + oidcAddr,
+			Issuer:              "http://auth.ha.test",
 			ListenAddr:          oidcAddr,
 			SigningAlg:          "ES256",
 			KeyRotationInterval: config.Duration(720 * time.Hour),
@@ -359,7 +359,7 @@ func startHAInstanceAt(t *testing.T, dsn, oidcAddr, rpID string, rpOrigins []str
 		Database: config.DatabaseConfig{DSN: dsn, MaxConns: 5},
 		LDAP:     config.LDAPConfig{ListenAddr: ldapAddr, BaseDN: "dc=example,dc=com"},
 		OIDC: config.OIDCConfig{
-			Issuer:              "http://" + oidcAddr,
+			Issuer:              "http://auth.ha.test",
 			ListenAddr:          oidcAddr,
 			SigningAlg:          "ES256",
 			KeyRotationInterval: config.Duration(720 * time.Hour),

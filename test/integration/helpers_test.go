@@ -30,10 +30,10 @@ func testDSN(t *testing.T) string {
 func setupPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := testDSN(t)
-	if err := store.Migrate(dsn); err != nil {
+	if err := store.Migrate(context.Background(), dsn); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	pool, err := store.Open(context.Background(), dsn, 5)
+	pool, err := store.Open(context.Background(), dsn, 5, 0)
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}
@@ -42,7 +42,7 @@ func setupPool(t *testing.T) *pgxpool.Pool {
 	// Ensure a clean slate for tables this package writes to, so tests are
 	// independent of prior runs / other test files.
 	ctx := context.Background()
-	for _, table := range []string{"credentials", "login_lockouts", "login_audit", "sessions", "password_reset_tokens", "webauthn_credentials", "webauthn_ceremonies", "user_mfa_settings", "mfa_email_challenges", "oidc_authorization_codes", "oidc_signing_keys", "oidc_revoked_tokens"} {
+	for _, table := range []string{"credentials", "login_lockouts", "login_audit", "sessions", "password_reset_tokens", "webauthn_credentials", "webauthn_ceremonies", "user_totp", "known_accounts", "user_mfa_settings", "mfa_email_challenges", "oidc_authorization_codes", "oidc_signing_keys", "oidc_revoked_tokens"} {
 		if _, err := pool.Exec(ctx, "DELETE FROM "+table); err != nil {
 			t.Fatalf("cleaning %s: %v", table, err)
 		}
@@ -73,7 +73,7 @@ func defaultLockoutParams() store.LockoutParams {
 
 func poolFor(t *testing.T, dsn string) (*pgxpool.Pool, error) {
 	t.Helper()
-	return store.Open(context.Background(), dsn, 5)
+	return store.Open(context.Background(), dsn, 5, 0)
 }
 
 func seedPassword(t *testing.T, pool *pgxpool.Pool, username, password string) {

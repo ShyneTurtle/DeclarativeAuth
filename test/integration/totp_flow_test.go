@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/base32"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -38,10 +39,13 @@ func startTOTPServer(t *testing.T) *totpEnv { return startTOTPServerWith(t, nil)
 // startTOTPServerWith is startTOTPServer with a hook to adjust the config.
 func startTOTPServerWith(t *testing.T, mutate func(*config.ServerConfig)) *totpEnv {
 	t.Helper()
+	return startTOTPServerHolder(t, mutate, nil)
+}
+
+// startTOTPServerHolder also hands over what the server reads its users from.
+func startTOTPServerHolder(t *testing.T, mutate func(*config.ServerConfig), withHolder func(*config.SnapshotHolder)) *totpEnv {
+	t.Helper()
 	pool := setupPool(t)
-	if _, err := pool.Exec(context.Background(), "DELETE FROM user_totp"); err != nil {
-		t.Fatalf("cleaning user_totp: %v", err)
-	}
 	oidcAddr, ldapAddr, verifyAddr := freePort(t), freePort(t), freePort(t)
 	key := bytes.Repeat([]byte{0x42}, 32)
 
@@ -72,6 +76,9 @@ func startTOTPServerWith(t *testing.T, mutate func(*config.ServerConfig)) *totpE
 		t.Fatalf("load identity: %v", err)
 	}
 	holder.Set(snap)
+	if withHolder != nil {
+		withHolder(holder)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -145,6 +152,7 @@ func (b *browser) get(path string) (*http.Response, string) {
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(resp.Body)
 	resp.Body.Close()
+	b.checkForms(resp.Request.URL, buf.String())
 	return resp, buf.String()
 }
 
@@ -158,7 +166,21 @@ func (b *browser) post(path string, v url.Values) (*http.Response, string) {
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(resp.Body)
 	resp.Body.Close()
+	b.checkForms(resp.Request.URL, buf.String())
 	return resp, buf.String()
+}
+
+var csrfFieldRe = regexp.MustCompile(`name="csrf_token" value="([^"]*)"`)
+
+// checkForms makes sure every form of a page would be accepted: post takes its
+// token from the cookie, so it wouldn't notice one that differs.
+func (b *browser) checkForms(page *url.URL, body string) {
+	b.t.Helper()
+	for _, m := range csrfFieldRe.FindAllStringSubmatch(body, -1) {
+		if got := html.UnescapeString(m[1]); got != b.csrf() {
+			b.t.Errorf("%s: a form has token %q, the cookie %q", page.Path, got, b.csrf())
+		}
+	}
 }
 
 func (b *browser) password(user, pw string) *http.Response {
@@ -387,8 +409,8 @@ func TestTOTPStore_StagesAndSealing(t *testing.T) {
 	if err := ch.Create(ctx, "enr", "secure", "h", "/", store.ChallengeStageEnroll, false, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ch.Verify(ctx, "enr", "h"); err == nil {
-		t.Fatal("enroll-stage challenge accepted by Verify")
+	if _, err := ch.Reserve(ctx, "enr", store.ChallengeStageVerify); err == nil {
+		t.Fatal("enroll-stage challenge accepted by the login verify step")
 	}
 	got, err := ch.Peek(ctx, "enr")
 	if err != nil || got.Stage != store.ChallengeStageEnroll {

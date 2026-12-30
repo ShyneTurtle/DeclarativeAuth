@@ -25,7 +25,7 @@ func TestOIDCCodeStore_RedeemIsSingleUse(t *testing.T) {
 		t.Fatalf("insert: %v", err)
 	}
 
-	got, err := codes.Redeem(ctx, "test-code-1")
+	got, err := codes.Redeem(ctx, "test-code-1", store.Issued{})
 	if err != nil {
 		t.Fatalf("first redeem: %v", err)
 	}
@@ -33,8 +33,8 @@ func TestOIDCCodeStore_RedeemIsSingleUse(t *testing.T) {
 		t.Fatalf("unexpected redeemed code: %+v", got)
 	}
 
-	if _, err := codes.Redeem(ctx, "test-code-1"); err != store.ErrNotFound {
-		t.Fatalf("expected ErrNotFound on replay, got %v", err)
+	if _, err := codes.Redeem(ctx, "test-code-1", store.Issued{}); err != store.ErrCodeReplayed {
+		t.Fatalf("expected ErrCodeReplayed on replay, got %v", err)
 	}
 }
 
@@ -50,7 +50,7 @@ func TestOIDCCodeStore_RedeemExpiredFails(t *testing.T) {
 	if err := codes.Insert(ctx, ac); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	if _, err := codes.Redeem(ctx, "expired-code"); err != store.ErrNotFound {
+	if _, err := codes.Redeem(ctx, "expired-code", store.Issued{}); err != store.ErrNotFound {
 		t.Fatalf("expected ErrNotFound for an expired code, got %v", err)
 	}
 }
@@ -58,12 +58,12 @@ func TestOIDCCodeStore_RedeemExpiredFails(t *testing.T) {
 func TestOIDCCodeStore_RedeemUnknownFails(t *testing.T) {
 	pool := setupPool(t)
 	codes := &store.OIDCCodeStore{Pool: pool}
-	if _, err := codes.Redeem(context.Background(), "no-such-code"); err != store.ErrNotFound {
+	if _, err := codes.Redeem(context.Background(), "no-such-code", store.Issued{}); err != store.ErrNotFound {
 		t.Fatalf("expected ErrNotFound for an unknown code, got %v", err)
 	}
 }
 
-func TestOIDCCodeStore_DeleteExpired(t *testing.T) {
+func TestDeleteExpired_OIDCCodes(t *testing.T) {
 	pool := setupPool(t)
 	codes := &store.OIDCCodeStore{Pool: pool}
 	ctx := context.Background()
@@ -79,14 +79,17 @@ func TestOIDCCodeStore_DeleteExpired(t *testing.T) {
 		t.Fatalf("insert fresh: %v", err)
 	}
 
-	n, err := codes.DeleteExpired(ctx)
-	if err != nil {
+	if err := store.DeleteExpired(ctx, pool, 0); err != nil {
 		t.Fatalf("delete expired: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("expected exactly 1 expired code deleted, got %d", n)
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM oidc_authorization_codes`).Scan(&n); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := codes.Redeem(ctx, "fresh"); err != nil {
+	if n != 1 {
+		t.Fatalf("expected only the fresh code to be left, got %d codes", n)
+	}
+	if _, err := codes.Redeem(ctx, "fresh", store.Issued{}); err != nil {
 		t.Fatalf("expected the fresh code to survive cleanup: %v", err)
 	}
 }
@@ -177,7 +180,7 @@ func TestSessionStore_RotateRefreshToken_Success(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	sess, err := sessions.RotateRefreshToken(ctx, id, "hash-v1", "hash-v2", time.Now().Add(2*time.Hour))
+	sess, err := sessions.RotateRefreshToken(ctx, id, "c1", "hash-v1", "hash-v2", time.Now().Add(2*time.Hour))
 	if err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
@@ -186,7 +189,7 @@ func TestSessionStore_RotateRefreshToken_Success(t *testing.T) {
 	}
 
 	// The old hash must no longer work; the new one must.
-	if _, err := sessions.RotateRefreshToken(ctx, id, "hash-v1", "hash-v3", time.Now().Add(time.Hour)); err == nil {
+	if _, err := sessions.RotateRefreshToken(ctx, id, "c1", "hash-v1", "hash-v3", time.Now().Add(time.Hour)); err == nil {
 		t.Fatal("expected the old (rotated-away) hash to be rejected")
 	}
 	fresh, err := sessions.GetByID(ctx, id)
@@ -212,19 +215,19 @@ func TestSessionStore_RotateRefreshToken_ReuseRevokesSession(t *testing.T) {
 	}
 
 	// Legitimate rotation.
-	if _, err := sessions.RotateRefreshToken(ctx, id, "hash-v1", "hash-v2", time.Now().Add(time.Hour)); err != nil {
+	if _, err := sessions.RotateRefreshToken(ctx, id, "c1", "hash-v1", "hash-v2", time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
 
 	// Replaying the now-stale first-generation hash must be detected as
 	// reuse and revoke the session outright.
-	if _, err := sessions.RotateRefreshToken(ctx, id, "hash-v1", "hash-vX", time.Now().Add(time.Hour)); err != store.ErrRefreshTokenReused {
+	if _, err := sessions.RotateRefreshToken(ctx, id, "c1", "hash-v1", "hash-vX", time.Now().Add(time.Hour)); err != store.ErrRefreshTokenReused {
 		t.Fatalf("expected ErrRefreshTokenReused, got %v", err)
 	}
 
 	// The session is now revoked, so even the *current* (second-generation)
 	// hash must be rejected too.
-	if _, err := sessions.RotateRefreshToken(ctx, id, "hash-v2", "hash-v3", time.Now().Add(time.Hour)); err != store.ErrNotFound {
+	if _, err := sessions.RotateRefreshToken(ctx, id, "c1", "hash-v2", "hash-v3", time.Now().Add(time.Hour)); err != store.ErrNotFound {
 		t.Fatalf("expected the revoked session to reject even its current hash, got %v", err)
 	}
 }
@@ -232,7 +235,7 @@ func TestSessionStore_RotateRefreshToken_ReuseRevokesSession(t *testing.T) {
 func TestSessionStore_RotateRefreshToken_UnknownSession(t *testing.T) {
 	pool := setupPool(t)
 	sessions := &store.SessionStore{Pool: pool}
-	if _, err := sessions.RotateRefreshToken(context.Background(), uuid.New(), "a", "b", time.Now().Add(time.Hour)); err != store.ErrNotFound {
+	if _, err := sessions.RotateRefreshToken(context.Background(), uuid.New(), "c1", "a", "b", time.Now().Add(time.Hour)); err != store.ErrNotFound {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
@@ -249,7 +252,7 @@ func TestSessionStore_RotateRefreshToken_ExpiredSession(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := sessions.RotateRefreshToken(ctx, id, "hash-v1", "hash-v2", time.Now().Add(time.Hour)); err != store.ErrNotFound {
+	if _, err := sessions.RotateRefreshToken(ctx, id, "c1", "hash-v1", "hash-v2", time.Now().Add(time.Hour)); err != store.ErrNotFound {
 		t.Fatalf("expected ErrNotFound for an expired session, got %v", err)
 	}
 }

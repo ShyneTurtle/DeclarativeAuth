@@ -769,7 +769,7 @@ func TestOIDC_Introspect_ActiveAccessToken(t *testing.T) {
 	body := obtainTokenBody(t, issuer, client)
 	accessToken, _ := body["access_token"].(string)
 
-	resp, err := http.PostForm(issuer+"/introspect", url.Values{"token": {accessToken}, "client_id": {"example-client"}})
+	resp, err := http.PostForm(issuer+"/introspect", url.Values{"token": {accessToken}, "client_id": {"confidential-client"}, "client_secret": {"s3cret-value"}})
 	if err != nil {
 		t.Fatalf("post introspect: %v", err)
 	}
@@ -796,7 +796,7 @@ func TestOIDC_Introspect_RefreshToken(t *testing.T) {
 	body := obtainTokenBody(t, issuer, client)
 	refreshToken, _ := body["refresh_token"].(string)
 
-	resp, err := http.PostForm(issuer+"/introspect", url.Values{"token": {refreshToken}, "client_id": {"example-client"}})
+	resp, err := http.PostForm(issuer+"/introspect", url.Values{"token": {refreshToken}, "client_id": {"confidential-client"}, "client_secret": {"s3cret-value"}})
 	if err != nil {
 		t.Fatalf("post introspect: %v", err)
 	}
@@ -813,7 +813,7 @@ func TestOIDC_Introspect_RefreshToken(t *testing.T) {
 func TestOIDC_Introspect_InvalidTokenReturns200Inactive(t *testing.T) {
 	issuer, _ := startFullServer(t)
 
-	resp, err := http.PostForm(issuer+"/introspect", url.Values{"token": {"not-a-real-token"}, "client_id": {"example-client"}})
+	resp, err := http.PostForm(issuer+"/introspect", url.Values{"token": {"not-a-real-token"}, "client_id": {"confidential-client"}, "client_secret": {"s3cret-value"}})
 	if err != nil {
 		t.Fatalf("post introspect: %v", err)
 	}
@@ -924,27 +924,27 @@ func TestOIDC_Revoke_RequiresClientAuth(t *testing.T) {
 }
 
 // TestOIDC_TokenEndpointRateLimited proves repeated /token failures for the
-// same client_id eventually trip the persisted rate limiter (startFullServer
+// same client_id secret eventually trip the persisted rate limiter (startFullServer
 // enables it with Threshold=5), returning 429 slow_down instead of letting
-// an attacker keep guessing refresh tokens/client secrets unthrottled.
+// an attacker keep guessing it unthrottled.
 func TestOIDC_TokenEndpointRateLimited(t *testing.T) {
 	issuer, _ := startFullServer(t)
 
 	for i := 0; i < 6; i++ {
 		resp, err := http.PostForm(issuer+"/token", url.Values{
-			"grant_type": {"refresh_token"}, "refresh_token": {"bogus.bogus"}, "client_id": {"example-client"},
+			"grant_type": {"client_credentials"}, "client_id": {"confidential-client"}, "client_secret": {"wrong"},
 		})
 		if err != nil {
 			t.Fatalf("post token (attempt %d): %v", i, err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("attempt %d: expected 400 invalid_grant before lockout, got %d", i, resp.StatusCode)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401 invalid_client before lockout, got %d", i, resp.StatusCode)
 		}
 	}
 
 	resp, err := http.PostForm(issuer+"/token", url.Values{
-		"grant_type": {"refresh_token"}, "refresh_token": {"bogus.bogus"}, "client_id": {"example-client"},
+		"grant_type": {"client_credentials"}, "client_id": {"confidential-client"}, "client_secret": {"wrong"},
 	})
 	if err != nil {
 		t.Fatalf("post token (locked): %v", err)
@@ -1398,7 +1398,7 @@ func backdateSession(t *testing.T, issuer string, client *http.Client, ago time.
 	}
 	defer pool.Close()
 	if _, err := pool.Exec(context.Background(),
-		`UPDATE sessions SET issued_at = now() - $2::interval WHERE id = $1`, id, ago.String()); err != nil {
+		`UPDATE sessions SET issued_at = now() - $2::interval, auth_time = now() - $2::interval WHERE id = $1`, id, ago.String()); err != nil {
 		t.Fatalf("backdate session: %v", err)
 	}
 }
@@ -1514,10 +1514,10 @@ func TestOIDC_EndSession_RedirectsToRegisteredPostLogoutURI(t *testing.T) {
 	issuer, _ := startFullServer(t)
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-	loginSession(t, issuer, client)
+	idToken, _ := obtainTokenBody(t, issuer, client)["id_token"].(string)
 
 	resp, err := client.Get(issuer + "/endsession?" + url.Values{
-		"client_id": {"example-client"}, "post_logout_redirect_uri": {"http://localhost:9000/logged-out"}, "state": {"xyz"},
+		"id_token_hint": {idToken}, "client_id": {"example-client"}, "post_logout_redirect_uri": {"http://localhost:9000/logged-out"}, "state": {"xyz"},
 	}.Encode())
 	if err != nil {
 		t.Fatalf("get endsession: %v", err)
@@ -1540,10 +1540,10 @@ func TestOIDC_EndSession_RejectsUnregisteredPostLogoutURI(t *testing.T) {
 	issuer, _ := startFullServer(t)
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-	loginSession(t, issuer, client)
+	idToken, _ := obtainTokenBody(t, issuer, client)["id_token"].(string)
 
 	resp, err := client.Get(issuer + "/endsession?" + url.Values{
-		"client_id": {"example-client"}, "post_logout_redirect_uri": {"https://evil.example.com/"},
+		"id_token_hint": {idToken}, "client_id": {"example-client"}, "post_logout_redirect_uri": {"https://evil.example.com/"},
 	}.Encode())
 	if err != nil {
 		t.Fatalf("get endsession: %v", err)
@@ -1567,41 +1567,53 @@ func TestOIDC_EndSession_ClearsSession(t *testing.T) {
 	client := &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
 	loginSession(t, issuer, client)
 
-	// Silent auth succeeds before logout.
-	before, err := client.Get(issuer + "/authorize?" + url.Values{
-		"response_type": {"code"}, "client_id": {"example-client"},
-		"redirect_uri": {"http://localhost:9000/callback"}, "scope": {"openid"}, "state": {"s"},
-		"prompt": {"none"}, "code_challenge": {"x"}, "code_challenge_method": {"S256"},
-	}.Encode())
-	if err != nil {
-		t.Fatalf("get authorize (before logout): %v", err)
-	}
-	before.Body.Close()
-	if loc := before.Header.Get("Location"); !strings.HasPrefix(loc, "http://localhost:9000/callback") {
-		t.Fatalf("expected a session to exist before logout, got redirect %q", loc)
+	if got := silentAuthError(t, issuer, client); got != "" {
+		t.Fatalf("expected a session to exist before logout, got %q", got)
 	}
 
-	resp, err := client.Get(issuer + "/endsession")
+	// Any site can link to /endsession, so without an ID token the user is
+	// asked first.
+	asked, err := client.Get(issuer + "/endsession")
 	if err != nil {
 		t.Fatalf("get endsession: %v", err)
 	}
+	page, _ := io.ReadAll(asked.Body)
+	asked.Body.Close()
+	if asked.StatusCode != http.StatusOK || !strings.Contains(string(page), "csrf_token") {
+		t.Fatalf("expected a confirmation page, got %d:\n%s", asked.StatusCode, page)
+	}
+	if still := silentAuthError(t, issuer, client); still != "" {
+		t.Fatalf("logged out before confirming: %s", still)
+	}
+	resp, err := client.PostForm(issuer+"/endsession", url.Values{"csrf_token": {csrfFrom(jar, asked.Request.URL)}})
+	if err != nil {
+		t.Fatalf("post endsession: %v", err)
+	}
 	resp.Body.Close()
 
-	// Silent auth must now fail: the session is gone.
-	after, err := client.Get(issuer + "/authorize?" + url.Values{
+	if got := silentAuthError(t, issuer, client); got != "login_required" {
+		t.Fatalf("expected login_required after logout, got %q", got)
+	}
+}
+
+// silentAuthError makes a prompt=none request, and returns the error it leads
+// to: none if the browser has a session.
+func silentAuthError(t *testing.T, issuer string, client *http.Client) string {
+	t.Helper()
+	resp, err := client.Get(issuer + "/authorize?" + url.Values{
 		"response_type": {"code"}, "client_id": {"example-client"},
 		"redirect_uri": {"http://localhost:9000/callback"}, "scope": {"openid"}, "state": {"s"},
 		"prompt": {"none"}, "code_challenge": {"x"}, "code_challenge_method": {"S256"},
 	}.Encode())
 	if err != nil {
-		t.Fatalf("get authorize (after logout): %v", err)
+		t.Fatalf("get authorize: %v", err)
 	}
-	defer after.Body.Close()
-	loc := after.Header.Get("Location")
-	u, _ := url.Parse(loc)
-	if u.Query().Get("error") != "login_required" {
-		t.Fatalf("expected login_required after logout, got redirect %q", loc)
+	resp.Body.Close()
+	to, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || !strings.HasPrefix(to.String(), "http://localhost:9000/callback") {
+		t.Fatalf("silent authorize led to %q", to)
 	}
+	return to.Query().Get("error")
 }
 
 func TestOIDC_EndSession_IDTokenHintDeterminesClient(t *testing.T) {

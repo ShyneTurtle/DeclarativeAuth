@@ -5,11 +5,13 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -222,7 +224,13 @@ func TestAdmin_ConfigEditor_ValidateAndSaveTriggersReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get config editor: %v", err)
 	}
+	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	baseField := regexp.MustCompile(`name="base" value="([0-9a-f]{64})"`).FindSubmatch(page)
+	if baseField == nil {
+		t.Fatalf("no base hash in the editor:\n%s", page)
+	}
+	base := string(baseField[1])
 	u, _ := url.Parse(issuer + "/admin/config/edit/users.yaml")
 	var csrf string
 	for _, c := range jar.Cookies(u) {
@@ -251,13 +259,29 @@ func TestAdmin_ConfigEditor_ValidateAndSaveTriggersReload(t *testing.T) {
 	}
 	newContent := string(validContent) + "  - username: newuser\n    email: newuser@example.com\n    enabled: true\n    memberOfGroups: []\n"
 
-	resp, err = client.PostForm(issuer+"/admin/config/save/users.yaml", url.Values{
-		"content": {newContent}, "csrf_token": {csrf},
-	})
-	if err != nil {
-		t.Fatalf("save: %v", err)
+	save := func(content, base string) {
+		t.Helper()
+		resp, err := client.PostForm(issuer+"/admin/config/save/users.yaml", url.Values{
+			"content": {content}, "base": {base}, "csrf_token": {csrf},
+		})
+		if err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		resp.Body.Close()
 	}
-	resp.Body.Close()
+	unchanged := func(why string) {
+		t.Helper()
+		if b, err := os.ReadFile(filepath.Join(identityDir, "users.yaml")); err != nil || string(b) != string(validContent) {
+			t.Fatalf("%s: the file was changed (%v)", why, err)
+		}
+	}
+	save(newContent+"  - username: [unclosed\n", base)
+	unchanged("broken YAML")
+	save("# nothing left\n", base)
+	unchanged("content that isn't a list of users")
+	save(newContent, strings.Repeat("0", 64))
+	unchanged("edited since it was opened")
+	save(newContent, base)
 
 	waitFor(t, func() bool {
 		b, err := os.ReadFile(filepath.Join(identityDir, "users.yaml"))
