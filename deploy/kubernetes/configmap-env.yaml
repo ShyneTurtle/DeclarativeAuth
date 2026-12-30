@@ -23,6 +23,10 @@ data:
   DECLARATIVEAUTH_PASSWORD_POLICY_MIN_LENGTH: "12"
   DECLARATIVEAUTH_PASSWORD_POLICY_MIN_STRENGTH: "3"
 
+  # Default: 1, how many passwords can be checked at the same time. Raise the CPU
+  # and memory limits in deployment.yaml along with it.
+  # DECLARATIVEAUTH_PASSWORD_MAX_CHECKS: "1"
+
   # ---- Database ----------------------------------------------------------------
   # Default: 10
   # DECLARATIVEAUTH_DATABASE_MAX_CONNS: "10"

@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	"declarativeauth/internal/auth"
 	"declarativeauth/internal/buildinfo"
 	"declarativeauth/internal/config"
 	"declarativeauth/internal/logging"
@@ -26,6 +27,8 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
+
+	auth.SetMaxPasswordChecks(cfg.PasswordPolicy.MaxChecks)
 
 	logger := logging.New(cfg.Logging.Level, cfg.Logging.Format)
 

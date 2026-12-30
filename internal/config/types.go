@@ -360,6 +360,8 @@ type ConfigEditorConfig struct {
 type PasswordPolicyConfig struct {
 	MinLength   int
 	MinStrength int
+	// MaxChecks is how many passwords can be checked at once.
+	MaxChecks int
 }
 
 // WebAuthnConfig configures passkey (WebAuthn) registration and login. RPID

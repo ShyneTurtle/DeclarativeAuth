@@ -35,6 +35,13 @@ services:
       # with, don't rely on it long-term, or use a reverse proxy).
       # See DECLARATIVEAUTH_TLS_CERT_FILE/_KEY_FILE in .env.example.
       - ./tls:/etc/declarativeauth/tls:ro
+    # Optional. Checking a password takes a full core and about 40 MB (Argon2id is
+    # made that way), one at a time by default. If many people log in at once, raise
+    # these AND DECLARATIVEAUTH_PASSWORD_MAX_CHECKS, see docs/deployment.md.
+    # environment:
+    #   GOMEMLIMIT: 80MiB # about 80% of mem_limit
+    # mem_limit: 100m
+    # cpus: 1
     depends_on:
       postgres:
         condition: service_healthy

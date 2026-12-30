@@ -52,7 +52,7 @@ const (
 	// a bind authenticated as a member of the named declarative group, never
 	// to anonymous/unprivileged binds or via a wildcard attribute request.
 	// Requires EnvLDAPSambaDomainSID and EnvLDAPSambaDomainName to also be
-	// set. See README's Samba integration section.
+	// set. See docs/samba.md.
 	EnvLDAPSambaReadersGroup = "DECLARATIVEAUTH_LDAP_SAMBA_READERS_GROUP"
 	// EnvLDAPSambaDomainSID is the Samba domain SID (e.g.
 	// "S-1-5-21-1234567890-1234567890-1234567890"), generated once by the
@@ -61,8 +61,8 @@ const (
 	// it after Samba clients rely on it invalidates every SID-based
 	// permission they hold.
 	EnvLDAPSambaDomainSID = "DECLARATIVEAUTH_LDAP_SAMBA_DOMAIN_SID"
-	// EnvLDAPSambaDomainName is the NetBIOS workgroup/domain name Samba's
-	// smb.conf declares (`workgroup = ...`), advertised in the synthetic
+	// EnvLDAPSambaDomainName is Samba's `netbios name`, or its `workgroup` on
+	// a domain controller, advertised in the synthetic
 	// sambaDomain LDAP entry so smbd can find it without ever needing to
 	// write one itself (identity stays read-only via LDAP).
 	EnvLDAPSambaDomainName = "DECLARATIVEAUTH_LDAP_SAMBA_DOMAIN_NAME"
@@ -151,6 +151,9 @@ const (
 
 	EnvPasswordPolicyMinLength   = "DECLARATIVEAUTH_PASSWORD_POLICY_MIN_LENGTH"
 	EnvPasswordPolicyMinStrength = "DECLARATIVEAUTH_PASSWORD_POLICY_MIN_STRENGTH"
+	// EnvPasswordMaxChecks is how many passwords can be checked at once, each
+	// taking about 40 MB of memory and one CPU core meanwhile.
+	EnvPasswordMaxChecks = "DECLARATIVEAUTH_PASSWORD_MAX_CHECKS"
 
 	// EnvWebAuthnEnabled turns passkey registration/login on or off. Defaults
 	// to true: WebAuthn requires a secure context (HTTPS or localhost)
@@ -375,6 +378,12 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	}
 	if cfg.PasswordPolicy.MinLength, err = getenvInt(EnvPasswordPolicyMinLength, 8); err != nil {
 		return nil, err
+	}
+	if cfg.PasswordPolicy.MaxChecks, err = getenvInt(EnvPasswordMaxChecks, 1); err != nil {
+		return nil, err
+	}
+	if n := cfg.PasswordPolicy.MaxChecks; n < 1 || n > 1024 {
+		return nil, fmt.Errorf("%s: %d must be between 1 and 1024", EnvPasswordMaxChecks, n)
 	}
 	if cfg.PasswordPolicy.MinStrength, err = getenvInt(EnvPasswordPolicyMinStrength, 2); err != nil {
 		return nil, err

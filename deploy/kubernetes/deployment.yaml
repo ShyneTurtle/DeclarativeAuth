@@ -69,13 +69,17 @@ spec:
             httpGet: { path: /healthz, port: https, scheme: HTTPS }
             initialDelaySeconds: 5
             periodSeconds: 15
+          # Checking a password takes a full core and about 40 MB (Argon2id is made
+          # that way), one at a time by default. If many people log in at once,
+          # raise these limits, GOMEMLIMIT above and
+          # DECLARATIVEAUTH_PASSWORD_MAX_CHECKS together, see docs/deployment.md.
           resources:
             requests:
               memory: 64Mi
               cpu: 50m
             limits:
               memory: 100Mi
-              cpu: "1" # checking a password is CPU-bound: less makes logins slow
+              cpu: "1"
       volumes:
         - name: identity
           configMap: { name: declarativeauth-identity }

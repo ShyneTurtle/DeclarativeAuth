@@ -39,8 +39,13 @@ var DefaultArgon2Params = Argon2Params{
 
 // hashSlots bounds how many passwords are hashed at once: each one needs
 // Argon2Params.Memory (19 MiB) for its duration, so a burst of logins could
-// otherwise exhaust the container's memory.
-var hashSlots = make(chan struct{}, 2)
+// otherwise exhaust the container's memory. One per CPU core at most: with fewer
+// cores than that, they slow each other down to well below what one alone does.
+var hashSlots = make(chan struct{}, 1)
+
+// SetMaxPasswordChecks changes how many passwords can be hashed at once. It
+// must be called before the first one is.
+func SetMaxPasswordChecks(n int) { hashSlots = make(chan struct{}, n) }
 
 // hashSlotWait is how long a login waits for its turn.
 const hashSlotWait = 10 * time.Second

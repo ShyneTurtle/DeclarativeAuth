@@ -335,6 +335,7 @@ func TestLoadServerConfigFromEnv_RejectsInvalidValues(t *testing.T) {
 		{EnvTLSMinVersion, "1.1"},
 		{EnvDatabaseMaxConns, "99999999999"},
 		{EnvSMTPRequireTLS, "maybe"},
+		{EnvPasswordMaxChecks, "0"},
 	} {
 		t.Run(tc[0]+"="+tc[1], func(t *testing.T) {
 			t.Setenv(tc[0], tc[1])
