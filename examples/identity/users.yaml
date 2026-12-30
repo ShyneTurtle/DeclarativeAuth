@@ -20,6 +20,10 @@
 #
 # Field reference:
 #   username        (required) unique login name, used for LDAP bind (uid=...) and OIDC.
+#                     Removing a user signs them out; their password, passkeys and authenticator
+#                     app are deleted 30 days later. Declaring the username again before that
+#                     restores them, unless the name or email differs: that's someone else, who
+#                     starts from scratch.
 #   email           (required for password-reset/setup emails and admin-UI email lookup)
 #   firstName, name  optional "given name" / "surname" -- combined into the LDAP cn /
 #                     OIDC "name" claim as "firstName name" when displayName isn't set.

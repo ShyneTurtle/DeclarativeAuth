@@ -10,9 +10,9 @@ docker compose -f deploy/dev/docker-compose.dev.yml up -d --build
 docker compose -f deploy/dev/docker-compose.dev.yml exec dev go build ./...
 ```
 
-The dev container includes Go, `staticcheck`, `goose`, and `ldap-utils`, and
+The dev container includes Go, `staticcheck`, `govulncheck`, and `ldap-utils`, and
 is networked with a Postgres and a mailcatcher service (matching what CI
-uses). If you have Go 1.25+ installed natively, you can of course just work
+uses). If you have the Go version in `go.mod` or later installed natively, you can of course just work
 directly against the repo instead.
 
 > Note: `deploy/demo/docker-compose.yaml` and `deploy/compose/docker-compose.yaml`
@@ -41,6 +41,7 @@ DATABASE_URL="postgres://declarativeauth:declarativeauth@localhost:5432/declarat
 gofmt -l .          # must produce no output
 go vet ./...
 staticcheck ./...   # go install honnef.co/go/tools/cmd/staticcheck@latest
+govulncheck ./...   # go install golang.org/x/vuln/cmd/govulncheck@latest
 ```
 
 All of the above run in CI (`.github/workflows/ci.yaml`) on every push/PR.
@@ -50,7 +51,18 @@ All of the above run in CI (`.github/workflows/ci.yaml`) on every push/PR.
 Add a new `internal/store/migrations/000NN_description.sql` file with
 `-- +goose Up` / `-- +goose Down` sections (see existing migrations for the
 pattern). Migrations run automatically on `declarativeauth serve` startup,
-or standalone via `declarativeauth migrate`.
+or standalone via `declarativeauth migrate`; the `Down` part is never run by
+DeclarativeAuth itself. The files and the table recording what was applied are
+those of [goose](https://github.com/pressly/goose), whose CLI can be used to undo
+one: `goose -dir internal/store/migrations postgres "$DATABASE_URL" down`.
+
+## Adding a dependency
+
+Think twice. This is a security-sensitive program that should stay easy to audit
+and to keep up to date, so small needs (metrics, QR codes, migrations, watching
+files) are covered by our own code. Libraries are for what is easy to get
+dangerously wrong or too large to redo: cryptography, WebAuthn, the Postgres
+driver, YAML.
 
 ## Adding a language
 
@@ -64,7 +76,7 @@ missing or mismatched messages.
 
 - No comments explaining *what* code does when names already convey it;
   comments are reserved for non-obvious *why* (see `internal/config/watcher.go`
-  for an example — why it watches a directory, not a file).
+  for an example — why it polls).
 - Every exported identifier gets a doc comment.
 - Each `internal/<pkg>` has a package-level doc comment on its main file
   explaining its single responsibility.

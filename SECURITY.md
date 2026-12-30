@@ -4,7 +4,7 @@ The software has been pentested against most common attack vectors, but it is on
 Like with all software, vulnerabilites are possible, and reports are welcome, however I can't guarantee fast updates all the time,
 most patches will be under a week, but some may take up to a month.
 
-Dependabot tracks the vulnerabilities of dependencies.
+Dependabot tracks the vulnerabilities of dependencies, and CI runs `govulncheck` on every change and weekly.
 
 ## Supported Versions
 

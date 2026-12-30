@@ -30,10 +30,13 @@ This is a lightweight & secure alternative to hard to heavy (authentik), hard to
 ## Features
 
 - **Declarative identity**: YAML, hot-reloaded, with recursive group
-  inheritance (diamond-safe, cycle-detected).
+  inheritance (diamond-safe, cycle-detected). A user who is removed or disabled
+  is signed out right away.
 - **Single static binary**, ~27MB container image, a few MB of RSS at idle.
 - **Passkey (WebAuthn) support**, including autofill: browsers and password
   managers suggest passkeys right in the username field.
+  One unlocked with a fingerprint, face or PIN signs in directly; others still
+  go through MFA if the account has it.
 - **Your branding**: name, logo and favicon, see [Branding and languages](#branding-and-languages).
 - **Translated** pages and emails (English, French).
 - **Username or email, interchangeably**, both resolve to the same account.
@@ -74,7 +77,7 @@ This spins up DeclarativeAuth, Postgres and a
 [mailcatcher](https://mailcatcher.me/) (so you can see password-reset
 emails without a real SMTP server) using the example identity in
 [`examples/identity/`](examples/identity/), no persistence, unsecure listeners,
-nothing to configure. See [`deploy/demo/`](deploy/demo/):
+nothing to configure. It is only reachable from the computer it runs on. See [`deploy/demo/`](deploy/demo/):
 
 | What | Where |
 |---|---|
@@ -121,15 +124,18 @@ Two separate kinds of input, deliberately different in shape:
    `DECLARATIVEAUTH_IDENTITY_PATH` is read and used for identity if it
    contains the right config header, if not it is ignored (allows having
    other config files in the folder without problems). A file that declares a
-   recognized header is validated strictly, so a typo in one is a real
-   error, not something silently dropped. See
+   recognized header is validated strictly: a typo in a field name, or the same
+   field twice, is a real error, not something silently dropped. The running
+   server then keeps the last valid configuration and logs why. One file can hold
+   several documents separated by `---`. See
    [`examples/identity/`](examples/identity/) for a worked example of each
    kind. Zero declared groups is fine as long as no user references one;
    zero declared users isn't an error either, but logs a startup/reload
    warning, since nobody can log in until at least one exists. OIDC clients
    are optional too, but there is no dynamic client registration, 
    `oidc-clients.yaml` is the only way to register one, and an absent file
-   just means none are registered; the discovery documents at
+   just means none are registered. A client is only granted the standard scopes
+   (`openid`, `profile`, `email`, `groups`) and those listed in its `scopes`. The discovery documents at
    `/.well-known/openid-configuration` and `/.well-known/jwks.json` are
    always served regardless, so client libraries can still auto-discover
    this issuer. A user's credential is normally set out-of-band (CLI or
@@ -156,10 +162,16 @@ Two separate kinds of input, deliberately different in shape:
    value-shape rules and a worked example of all three. Two sources
    declaring the same attribute key for the same user gives a warning as the 
    attribute is dropped for that user to avoid unpredictable behavior.
+
+   Removing a user signs them out at once. Their password, passkeys and
+   authenticator app are kept for 30 days, so that putting back a user removed by
+   mistake restores the account; after that they are deleted. Reusing the
+   username with a different name or email starts from scratch, so a newcomer
+   never inherits someone else's credentials.
 2. **Server config** -- *how the process runs*: listeners, database DSN,
    SMTP, rate limiting, TLS, admin UI. Entirely `DECLARATIVEAUTH_*`
    environment variables, set once at process start. See
-   [`.env.example`](.env.example) at the repo root for every variable,
+   [`examples/.env.example`](examples/.env.example) for every variable,
    its default, and whether it's required.
 
 Secrets (DB password, SMTP password) are just the value of their own
@@ -186,8 +198,13 @@ declarativeauth serve             # run the server (default long-running process
 declarativeauth migrate           # apply Postgres migrations and exit
 declarativeauth validate-config   # validate users.yaml/groups.yaml/oidc-clients.yaml without starting anything
 declarativeauth admin set-password    # seed/reset a password directly (bootstrap/testing)
+declarativeauth admin reset-mfa       # remove a user's authenticator app (lost phone)
 declarativeauth admin hash-password   # print an Argon2id hash for a password, for passwordHash/passwordHashFile
 ```
+
+`set-password` and `reset-mfa` refuse a username that isn't declared, to catch
+typos; add `-undeclared` to prepare an account before declaring it.
+`set-password` also signs the user out everywhere.
 
 `validate-config` reuses the exact same parse+validate code path the
 running server uses (so results never diverge), and prints a summary:
@@ -239,7 +256,10 @@ internal/web          login page, password reset flow, passkey (WebAuthn) flow, 
 internal/admin        gated admin UI (SMTP test, group graph, config editor)
 internal/mail         SMTP client + email templates
 internal/tls          certificate loading + hot rotation + self-signed dev fallback
-internal/metrics      Prometheus metric definitions
+internal/metrics      Prometheus metrics and their text format
+internal/qr           QR codes for authenticator-app enrolment
+internal/totp         one-time codes (RFC 6238) and sealing of their secrets
+internal/verifyapi    credential-verification API for internal services
 internal/logging      log/slog setup
 internal/server       process composition: wires every listener together
 ```
@@ -266,8 +286,9 @@ is a supported, ordinary configuration.
   once via the shared `DECLARATIVEAUTH_TLS_CERT_FILE`/`_KEY_FILE`). Certs
   are hot-reloaded from disk on change -- no restart needed to roll a
   renewed cert. If no cert/key is configured at all while the secure
-  address is set, an ephemeral self-signed certificate is generated instead
-  (a warning is logged; don't rely on this outside local dev).
+  address is set, an ephemeral self-signed certificate is generated instead,
+  and renewed before it expires (a warning is logged; don't rely on this
+  outside local dev).
 - **StartTLS**: independent of the above, the LDAP listener
   (`DECLARATIVEAUTH_LDAP_LISTEN_ADDR`) offers the StartTLS extended
   operation (RFC 4511 §4.14), resolving a cert/key pair the same way the
@@ -297,18 +318,22 @@ fatal.
 
 ## Insecure-configuration guards
 
-Two independent layers, since neither can catch everything alone:
+Independent layers, since none can catch everything alone:
 
 - **Startup warnings** (`internal/server/insecure_warnings.go`): logged
   once per `declarativeauth serve` startup for anything that could
   silently expose credentials -- TLS-disabled listeners,
   `DECLARATIVEAUTH_LDAP_ALLOW_ANONYMOUS_BIND=true`, a password policy
-  weaker than the documented defaults, or the config editor enabled
+  weaker than the documented defaults, emails sent unencrypted, or the config editor enabled
   without OIDC TLS (which would expose both the admin session cookie and
   the identity files it can rewrite). These are `WARN` logs, not startup
   failures -- some of them (e.g. TLS-disabled behind a reverse proxy) are
   entirely legitimate, so the server can't know for certain something's
   wrong, only flag what's worth double-checking.
+- **Emails are only sent encrypted**: they carry reset links and login codes, so
+  a relay that doesn't offer STARTTLS is refused. Relays on the same machine, or
+  whose name has no dot (a container next to this one), are exempt. For another
+  one on a network you trust, set `DECLARATIVEAUTH_SMTP_REQUIRE_TLS=false`.
 - **Client-side guard** (`internal/web/static/secure-guard.js`, loaded on
   every login/reset/admin page): refuses to submit any form containing a
   password field unless `window.isSecureContext` is true -- the browser's
@@ -355,7 +380,9 @@ username; losing or changing the key invalidates every enrolment.
 
 **Web login.** Users with an authenticator app are asked for its code by
 default and nothing is emailed; "Email me a code instead" sends the usual
-emailed code, and either one signs in. Users subject to MFA (group
+emailed code, and either one signs in. After a password reset only the app will
+do: the reset link came by email, so an emailed code would prove nothing more.
+A user who lost the app is helped with `declarativeauth admin reset-mfa`. Users subject to MFA (group
 `requireMFA`, per-user `mfaEnabled`, or self-enabled) who have no app yet are
 made to set one up during sign-in -- right after the emailed-code step, so a
 stolen password alone can't be used to enrol an attacker's app. Everyone else

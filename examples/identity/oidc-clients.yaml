@@ -15,6 +15,9 @@
 #                          post_logout_redirect_uri; only needed if this client uses it.
 #   public                 (required) true = public client (SPA/mobile; PKCE required, no secret).
 #                                      false = confidential client -- clientSecret must also be set.
+#   scopes                 (optional) scopes this client may be granted besides the standard ones
+#                          (openid, profile, email, groups), for services that decide what a caller
+#                          may do from the scopes in its access token. Any other scope is left out.
 #   clientSecret           required when public is false; unused (and should be omitted) when public is true.
 
 apiVersion: declarativeauth.io/v1
@@ -32,3 +35,5 @@ clients:
       - https://app.example.com/callback
     public: false
     clientSecret: change-me-to-a-real-secret
+    # scopes:
+    #   - reports:read

@@ -5,7 +5,7 @@
 # you, so LDAP/OIDC clients never have to walk the group graph themselves.
 #
 # This file is hot-reloaded: edit it and the change applies within
-# DECLARATIVEAUTH_IDENTITY_RELOAD_DEBOUNCE (see .env.example), no restart needed.
+# DECLARATIVEAUTH_IDENTITY_RELOAD_DEBOUNCE (see examples/.env.example), no restart needed.
 # Run `declarativeauth validate-config` to check this file (and users.yaml)
 # for mistakes -- like a typo'd group name, or a cycle -- before deploying.
 #
@@ -67,6 +67,6 @@ groups:
       - platform-team       # and still only appears once in a member's flattened group list.
 
   - name: admins
-    description: "DeclarativeAuth administrators -- gates access to the admin UI (see DECLARATIVEAUTH_ADMIN_UI_ADMIN_GROUP in .env.example)"
+    description: "DeclarativeAuth administrators -- gates access to the admin UI (see DECLARATIVEAUTH_ADMIN_UI_ADMIN_GROUP in examples/.env.example)"
     memberOfGroups: []
     requireMFA: true   # Every admin (direct or transitive member) must complete email-based MFA at login.
