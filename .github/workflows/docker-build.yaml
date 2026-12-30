@@ -21,14 +21,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A fix for an older version must not take over the tags of a newer one.
+      # Release candidates, which have a dash in their version, never do.
+      - name: Compare with the other versions
+        id: newest
+        run: |
+          newest() { git ls-remote --tags --refs origin "$1" | sed 's|.*/||' | grep -v - | sort -V | tail -n 1; }
+          is_newest() { [ "$(newest "$1")" = "$GITHUB_REF_NAME" ] && echo true || echo false; }
+          echo "overall=$(is_newest 'v*')" >> "$GITHUB_OUTPUT"
+          echo "of_major=$(is_newest "${GITHUB_REF_NAME%%.*}.*")" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest
+            type=semver,pattern=v{{major}},enable=${{ steps.newest.outputs.of_major }}
+            type=raw,value=latest,enable=${{ steps.newest.outputs.overall }}
+            type=raw,value=preview
 
       - uses: docker/setup-qemu-action@v3
 

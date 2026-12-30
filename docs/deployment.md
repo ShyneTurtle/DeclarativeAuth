@@ -1,5 +1,6 @@
 # Running it for real
 
+- [Which image to use](#which-image-to-use)
 - [HTTPS and LDAPS](#https-and-ldaps)
 - [Behind a reverse proxy](#behind-a-reverse-proxy)
 - [Kubernetes](#kubernetes)
@@ -9,6 +10,17 @@
 
 Every setting is an environment variable, described in
 [`examples/.env.example`](../examples/.env.example).
+
+## Which image to use
+
+`ghcr.io/shyneturtle/declarativeauth` has these tags:
+
+| Tag | What you get |
+|---|---|
+| `1.2.3` | Exactly that version |
+| `v1` | The latest 1.x.x version |
+| `latest` | The latest version, even if it is a new major one |
+| `preview` | The version published last, release candidates included |
 
 ## HTTPS and LDAPS
 
