@@ -1,0 +1,31 @@
+{{define "content"}}
+{{if .Error}}<p class="error" role="alert">{{icon "warning"}}{{.Error}}</p>{{end}}
+
+<section>
+<h2>{{icon "users"}}{{t "admin.users"}}</h2>
+<div class="table-wrap">
+<table class="users">
+  <thead><tr><th>{{t "admin.user"}}</th><th>{{t "admin.status"}}</th><th>{{t "admin.last_login"}}</th><th></th></tr></thead>
+  <tbody>
+    {{range .Users}}
+    <tr>
+      <td>{{.DisplayName}}<br><small class="muted">{{.Username}}{{if .Email}} · {{.Email}}{{end}}</small></td>
+      <td>{{if .Enabled}}<span class="badge badge-on">{{t "admin.enabled"}}</span>{{else}}<span class="badge badge-off">{{t "admin.disabled"}}</span>{{end}}</td>
+      <td>{{if .LastLogin}}{{time .LastLogin}}{{else}}<span class="muted">{{t "admin.no_login"}}</span>{{end}}</td>
+      <td class="row-action"><a href="{{.URL}}" class="btn secondary small" data-user aria-label="{{t "admin.manage_user" .Username}}">{{t "admin.manage"}}</a></td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+</section>
+
+<dialog id="user-dialog" aria-labelledby="user-title">
+  <div class="dialog-content">
+    <button type="button" class="btn secondary small dialog-close" data-close>{{icon "close"}}{{t "admin.close"}}</button>
+    <div class="dialog-body"></div>
+  </div>
+</dialog>
+
+<script src="{{static "users.js"}}" defer></script>
+{{end}}

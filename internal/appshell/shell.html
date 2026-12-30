@@ -4,9 +4,9 @@
      drifts out of sync every time only one of them gets edited.
 
      Both packages' page-data types must expose the same fields this file
-     reads from .Page: Title, Active ("account", "admin", or "config"),
+     reads from .Page: Title, Active ("account", "users", "admin", or "config"),
      IsAdmin, and ConfigEditorEnabled. The account page sets IsAdmin from the
-     viewer's actual group membership (hiding the Admin/Config editor tabs
+     viewer's actual group membership (hiding the other tabs
      for a non-admin); every /admin page hardcodes IsAdmin true since
      reaching one at all already required admin-group membership (see
      admin.Handlers.gate). */}}
@@ -26,6 +26,7 @@
       {{with .Page}}{{if .IsAdmin}}
       <nav class="tabs">
         <a href="/" class="tab {{if eq .Active "account"}}active{{end}}">{{icon "user"}}{{t "nav.account"}}</a>
+        <a href="/admin/users" class="tab {{if eq .Active "users"}}active{{end}}">{{icon "users"}}{{t "admin.users"}}</a>
         <a href="/admin" class="tab {{if eq .Active "admin"}}active{{end}}">{{icon "settings"}}{{t "nav.admin"}}</a>
         {{if .ConfigEditorEnabled}}
         <a href="/admin/config" class="tab {{if eq .Active "config"}}active{{end}}">{{icon "file"}}{{t "nav.config"}}</a>

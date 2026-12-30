@@ -105,5 +105,6 @@ leave the config editor off, since it only changes the files of one instance.
   expose that port publicly.
 
 Logins, password changes and admin actions are recorded in the `login_audit`
-table, with IP addresses. They are kept forever unless you set
+table, with IP addresses. The "Users" page shows them for each user, under "Manage".
+They are kept forever unless you set
 `DECLARATIVEAUTH_AUDIT_RETENTION`.

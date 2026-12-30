@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -147,5 +148,26 @@ func TestSecurity_EmptyResetForm(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := e.resetAudit(t, "nomail"); n != 1 {
 		t.Errorf("an empty form picked the user without an email (%d requests)", n)
+	}
+}
+
+// Without an app, the second factor is an emailed code: receiving a link from
+// an administrator doesn't show that the mailbox is one's own.
+func TestAdminUsers_ResetLinkStillEmailsACode(t *testing.T) {
+	api := mailcatcherAPI(t)
+	clearMailcatcher(t, api)
+	e := startSecEnv(t, nil)
+	_, page := e.signIn(t, "boss").manage("secure", url.Values{"action": {"link"}, "amount": {"1"}, "unit": {"hours"}})
+	m := regexp.MustCompile(`token=([^"&]+)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("no link: %s", page)
+	}
+	b, resp := e.confirmReset(t, m[1], "NewPassword-9876!x")
+	if resp.Request.URL.Path != "/login/mfa" {
+		t.Fatalf("landed at %s", resp.Request.URL.Path)
+	}
+	resp, _ = b.post("/login/mfa", url.Values{"code": {waitForMFACode(t, api, "secure@example.com")}})
+	if resp.Request.URL.Path != "/login/mfa/enroll" {
+		t.Errorf("the code led to %s", resp.Request.URL.Path)
 	}
 }

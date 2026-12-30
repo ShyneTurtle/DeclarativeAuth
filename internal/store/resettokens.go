@@ -10,7 +10,7 @@ import (
 )
 
 // ResetToken is a password-reset (or first-password-setup) token; only its
-// hash is ever persisted, the raw token is emailed once and never stored.
+// hash is ever persisted, the raw token is handed out once and never stored.
 type ResetToken struct {
 	TokenHash string
 	Username  string
@@ -24,11 +24,12 @@ type ResetTokenStore struct {
 }
 
 // Create inserts a new reset token hash for username with the given TTL.
-func (s *ResetTokenStore) Create(ctx context.Context, tokenHash, username string, ttl time.Duration) error {
+// emailed tells whether it goes to the user's mailbox, see ConsumeResult.
+func (s *ResetTokenStore) Create(ctx context.Context, tokenHash, username string, ttl time.Duration, emailed bool) error {
 	_, err := s.Pool.Exec(ctx, `
-		INSERT INTO password_reset_tokens (token_hash, username, expires_at)
-		VALUES ($1, $2, now() + $3::interval)`,
-		tokenHash, username, ttl.String())
+		INSERT INTO password_reset_tokens (token_hash, username, expires_at, emailed)
+		VALUES ($1, $2, now() + $3, $4)`,
+		tokenHash, username, ttl, emailed)
 	return err
 }
 
@@ -53,6 +54,8 @@ func (s *ResetTokenStore) Peek(ctx context.Context, tokenHash string) (username 
 // ConsumeResult is returned by Consume.
 type ConsumeResult struct {
 	Username string
+	// Emailed is whether using the token proves control of the user's mailbox.
+	Emailed bool
 }
 
 // Consume validates and marks a token used, inside a transaction to prevent
@@ -66,11 +69,12 @@ func (s *ResetTokenStore) Consume(ctx context.Context, tokenHash string) (*Consu
 	defer tx.Rollback(ctx)
 
 	var username string
+	var emailed bool
 	var expiresAt time.Time
 	var usedAt *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT username, expires_at, used_at FROM password_reset_tokens
-		WHERE token_hash = $1 FOR UPDATE`, tokenHash).Scan(&username, &expiresAt, &usedAt)
+		SELECT username, expires_at, used_at, emailed FROM password_reset_tokens
+		WHERE token_hash = $1 FOR UPDATE`, tokenHash).Scan(&username, &expiresAt, &usedAt, &emailed)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -88,5 +92,5 @@ func (s *ResetTokenStore) Consume(ctx context.Context, tokenHash string) (*Consu
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return &ConsumeResult{Username: username}, nil
+	return &ConsumeResult{Username: username, Emailed: emailed}, nil
 }

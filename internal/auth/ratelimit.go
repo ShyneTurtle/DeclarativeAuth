@@ -36,6 +36,9 @@ type RateLimiter struct {
 	OnLockout func(dimension string)
 }
 
+// ResetKeyPrefix is the KeyPrefix for password reset requests.
+const ResetKeyPrefix = "reset:"
+
 func (r *RateLimiter) userKey(username string) string { return r.KeyPrefix + "user:" + username }
 func (r *RateLimiter) ipKey(sourceIP string) string   { return r.KeyPrefix + "ip:" + sourceIP }
 

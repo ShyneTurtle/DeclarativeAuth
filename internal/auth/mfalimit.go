@@ -17,6 +17,12 @@ type MFALimiter struct {
 	Lockouts *store.LockoutStore
 }
 
+const (
+	mfaCodeKey   = "mfa-code:"
+	mfaMailKey   = "mfa-mail:"
+	resetMailKey = "reset-mail:"
+)
+
 var (
 	mfaCodeParams = store.LockoutParams{Threshold: 10, BackoffBase: time.Minute, BackoffMax: time.Hour, Window: 24 * time.Hour}
 	// Five emails, then none for an hour. Refused requests don't prolong it.
@@ -31,7 +37,7 @@ func (l *MFALimiter) ReserveCode(ctx context.Context, username string) (bool, er
 	if l == nil {
 		return true, nil
 	}
-	return l.Lockouts.Reserve(ctx, "mfa-code:"+username, mfaCodeParams)
+	return l.Lockouts.Reserve(ctx, mfaCodeKey+username, mfaCodeParams)
 }
 
 // ReserveMail counts an emailed code and reports whether it may be sent.
@@ -39,7 +45,7 @@ func (l *MFALimiter) ReserveMail(ctx context.Context, username string) (bool, er
 	if l == nil {
 		return true, nil
 	}
-	return l.Lockouts.Reserve(ctx, "mfa-mail:"+username, mfaMailParams)
+	return l.Lockouts.Reserve(ctx, mfaMailKey+username, mfaMailParams)
 }
 
 // ReserveResetMail counts a password reset email and reports whether it may be
@@ -48,7 +54,7 @@ func (l *MFALimiter) ReserveResetMail(ctx context.Context, username string) (boo
 	if l == nil {
 		return true, nil
 	}
-	return l.Lockouts.Reserve(ctx, "reset-mail:"+username, resetMailParams)
+	return l.Lockouts.Reserve(ctx, resetMailKey+username, resetMailParams)
 }
 
 // Reset clears the counters of codes and their emails, once a code was right. A correct password alone
@@ -58,7 +64,7 @@ func (l *MFALimiter) Reset(ctx context.Context, username string) error {
 		return nil
 	}
 	return errors.Join(
-		l.Lockouts.Reset(ctx, "mfa-code:"+username),
-		l.Lockouts.Reset(ctx, "mfa-mail:"+username),
+		l.Lockouts.Reset(ctx, mfaCodeKey+username),
+		l.Lockouts.Reset(ctx, mfaMailKey+username),
 	)
 }

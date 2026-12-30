@@ -398,7 +398,7 @@ func TestResetFlow_DeclarativePasswordHashBlocksReset(t *testing.T) {
 	rawToken := base64.RawURLEncoding.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(rawToken))
 	tokenHash := hex.EncodeToString(sum[:])
-	if err := tokens.Create(context.Background(), tokenHash, "svc-ldap", 30*time.Minute); err != nil {
+	if err := tokens.Create(context.Background(), tokenHash, "svc-ldap", 30*time.Minute, true); err != nil {
 		t.Fatalf("create token: %v", err)
 	}
 

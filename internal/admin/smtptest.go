@@ -6,10 +6,10 @@ import (
 	"declarativeauth/internal/web"
 )
 
-// adminHomeData backs the merged "Admin" page: the email test form and the
-// group graph, stacked on one page instead of two separate tab-switched
-// ones -- both are small, low-traffic diagnostics, and splitting them
-// across pages bought nothing but an extra click and an extra nav item.
+// adminHomeData backs the merged "Admin" page: the group graph and the email
+// test form, stacked on one page instead of separate tab-switched ones --
+// they are small, low-traffic diagnostics, and splitting them across pages
+// bought nothing but an extra click and an extra nav item.
 type adminHomeData struct {
 	pageData
 	CSRFToken string
@@ -18,8 +18,7 @@ type adminHomeData struct {
 	graphViewData
 }
 
-// handleAdmin serves the "Admin" tab: an email-test form above the group
-// inheritance graph. It's still reachable at both /admin/smtp-test (the
+// handleAdmin serves the "Admin" tab. It's still reachable at both /admin/smtp-test (the
 // email form's POST target) and /admin/graph (kept as a stable link for
 // anything that already points at it) -- see NewMux.
 func (h *Handlers) handleAdmin(w http.ResponseWriter, r *http.Request, username string) {

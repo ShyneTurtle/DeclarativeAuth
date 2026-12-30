@@ -173,7 +173,7 @@ body.web-page .card { width: 100%; max-width: 400px; }
 
 label { display: block; margin-bottom: 0.85rem; font-size: 0.85rem; color: var(--muted); }
 label > span, label > strong { color: var(--text); }
-input[type=text], input[type=email], input[type=password], textarea {
+input[type=text], input[type=email], input[type=password], input[type=number], select, textarea {
   display: block;
   width: 100%;
   padding: 0.55rem 0.7rem;
@@ -186,7 +186,7 @@ input[type=text], input[type=email], input[type=password], textarea {
   font-size: 0.95rem;
   line-height: 1.3;
 }
-input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .code-input[type=text] { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 1.3rem; letter-spacing: 0.4em; text-align: center; }
 .field-link { margin: -0.35rem 0 1rem; text-align: right; font-size: 0.85rem; }
 
@@ -284,6 +284,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid var(--border); }
 th { color: var(--muted); font-weight: 500; }
 .row-action { text-align: right; white-space: nowrap; }
+
 .badge { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.6rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
 .badge-on { background: var(--success-soft); color: var(--success); }
 .badge-off { background: var(--error-soft); color: var(--error); }
@@ -291,6 +292,43 @@ th { color: var(--muted); font-weight: 500; }
 .badge-none { background: var(--meter-track); color: var(--text); }
 .badge svg { width: 13px; height: 13px; color: inherit; stroke-width: 2.5; }
 time { white-space: nowrap; }
+
+/* ---- One user, in a dialog over the user list (see users.js) ---- */
+dialog {
+  width: min(820px, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 3rem);
+  padding: 0;
+  overflow-y: auto;
+  background: var(--card-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.dialog-content { min-height: 8rem; padding: 1.75rem; }
+/* Stays in reach while scrolling. */
+.dialog-close { position: sticky; top: 1rem; z-index: 1; float: right; margin-left: 1rem; }
+.dialog-content .dialog-close { background: var(--card-bg); }
+.dialog-body > .error, .dialog-body > .success { margin-right: 7.5rem; }
+[aria-busy=true] .dialog-body { opacity: 0.6; }
+
+details.action { padding: 0.6rem 0; border-top: 1px solid var(--border); }
+details.action > summary { cursor: pointer; font-size: 0.9rem; }
+details.action > p { margin: 0.5rem 0; }
+.duration { display: flex; gap: 0.5rem; }
+.duration input { flex: 0 1 6rem; min-width: 0; }
+.duration select { flex: 1; }
+.new-link { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; margin-bottom: 1rem; padding: 0.75rem; border-radius: 6px; background: var(--success-soft); }
+.new-link label { flex: 1 1 16rem; margin: 0; }
+.new-link input { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 0.8rem; }
+.new-link button { flex: none; }
+.blocks { margin: 0 0 1rem; padding-left: 1.2rem; color: var(--error); font-size: 0.9rem; }
+
+.log { font-size: 0.85rem; }
+.log td { vertical-align: top; }
+.log small { color: var(--muted); }
+.log .failed { background: var(--error-soft); }
+.log .failed td, .log .failed small { color: var(--error); }
 
 .strength-meter { height: 6px; background: var(--meter-track); border-radius: 3px; margin-top: -0.5rem; margin-bottom: 0.25rem; overflow: hidden; }
 .strength-meter-bar { height: 100%; width: 0; background: var(--meter-track); transition: width 0.15s ease, background 0.15s ease; }
@@ -400,8 +438,14 @@ time { white-space: nowrap; }
   .app-shell { padding: 1rem 0.75rem 2rem; }
   .tabbed-card .card-body, .card { padding: 1.25rem; }
   .tabs { padding: 0 0.4rem; scrollbar-width: none; }
+  .dialog-content { padding: 1.25rem; }
   /* Tables scroll sideways: keep their buttons in view. */
   .row-action { position: sticky; right: 0; background: var(--card-bg); }
+  /* Users stack instead, so that their status and last login show too. */
+  .users thead { display: none; }
+  .users tr { display: grid; grid-template-columns: 1fr auto; gap: 0.3rem 0.75rem; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
+  .users td { grid-column: 1; padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
+  .users .row-action { grid-area: 1 / 2 / span 3; }
   .tabs .tab { padding: 0.85rem 0.6rem; }
   .tabs .tab svg { display: none; }
   body.web-page { padding-top: 5vh; }

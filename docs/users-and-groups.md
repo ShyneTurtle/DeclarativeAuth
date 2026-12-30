@@ -41,7 +41,9 @@ users:
 | `customAttribute` | Extra LDAP attributes, such as a phone number. |
 
 **Setting a password.** The user can go through "Forgot password?" on the login
-page, or you can set it yourself:
+page. As an administrator, you can also set it yourself, or create a link that
+lets them choose it: open the "Users" page and click "Manage" next to their name.
+From the command line:
 
 ```sh
 declarativeauth admin set-password -username jsmith -password '...'

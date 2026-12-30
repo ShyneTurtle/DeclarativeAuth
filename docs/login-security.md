@@ -58,6 +58,10 @@ knows a username can lock that person out by failing on purpose. To turn it on,
 set `DECLARATIVEAUTH_RATE_LIMIT_THRESHOLD` (failures per user) or
 `DECLARATIVEAUTH_RATE_LIMIT_IP_THRESHOLD` (failures per IP address).
 
+To let someone back in right away, open the "Users" page, click "Manage" next to their
+name, then "Clear login limits". This also unblocks the addresses they tried from in
+the last day.
+
 Some limits are always on: attempts at guessing MFA codes, login code emails, and
 password reset emails (5 per hour for each user).
 

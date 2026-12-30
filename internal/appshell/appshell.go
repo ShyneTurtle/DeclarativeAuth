@@ -134,3 +134,11 @@ func (u *UI) RenderStatus(w http.ResponseWriter, r *http.Request, status int, p 
 	w.WriteHeader(status)
 	_ = p.byLang[locale.Code].ExecuteTemplate(w, "layout", v)
 }
+
+// RenderFragment writes only p's content, for a script to insert in a page that
+// is already open.
+func (u *UI) RenderFragment(w http.ResponseWriter, r *http.Request, p *Page, data any) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = p.byLang[u.LocaleFor(r).Code].ExecuteTemplate(w, "content", data)
+}

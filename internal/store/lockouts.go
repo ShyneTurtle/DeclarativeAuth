@@ -101,6 +101,28 @@ func (s *LockoutStore) Reset(ctx context.Context, key string) error {
 	return err
 }
 
+// Locked returns which of keys are currently locked out, and until when.
+func (s *LockoutStore) Locked(ctx context.Context, keys []string) (map[string]time.Time, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT lockout_key, locked_until FROM login_lockouts WHERE lockout_key = ANY($1) AND locked_until > now()`, keys)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	var key string
+	var until time.Time
+	_, err = pgx.ForEachRow(rows, []any{&key, &until}, func() error {
+		out[key] = until
+		return nil
+	})
+	return out, err
+}
+
+// ResetAll clears the counters of all of keys.
+func (s *LockoutStore) ResetAll(ctx context.Context, keys []string) error {
+	_, err := s.Pool.Exec(ctx, `DELETE FROM login_lockouts WHERE lockout_key = ANY($1)`, keys)
+	return err
+}
+
 // ComputeBackoff is the pure exponential-backoff-with-cap function: given the
 // current failure count and configured params, returns the lockout duration
 // and whether a lockout should be applied at all. Exported and dependency-free

@@ -85,7 +85,7 @@ internal/ldapserver   LDAP server
 internal/oidcserver   OIDC provider
 internal/verifyapi    verify API
 internal/web          login, password reset, passkeys, account page
-internal/admin        admin page, config editor
+internal/admin        admin page, user management, config editor
 internal/appshell     page layout shared by web and admin
 internal/branding     name, logo, favicon
 internal/i18n         translations

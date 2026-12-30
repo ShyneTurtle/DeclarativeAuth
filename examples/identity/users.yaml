@@ -7,7 +7,7 @@
 # By default, no password lives in this file -- credentials are stored (as
 # Argon2id hashes) in Postgres, set separately via:
 #   declarativeauth admin set-password -username <user> -password <pw> ...
-# or by an admin sending a self-service setup link from the admin UI. The
+# or by an admin from the admin UI ("Manage", next to the user's name). The
 # deliberate exception is passwordHash/passwordHashFile below, for accounts
 # that are themselves config-managed (LDAP service/bind accounts, CI users)
 # rather than a person who'd want self-service password changes -- see

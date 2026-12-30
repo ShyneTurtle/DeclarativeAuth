@@ -101,7 +101,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		// Same store and thresholds as login, but namespaced (KeyPrefix) so
 		// password-reset spam and login brute-forcing don't share a budget
 		// -- see auth.RateLimiter.KeyPrefix and web.ResetHandlers.RateLimiter.
-		resetRateLimiter = &auth.RateLimiter{Lockouts: lockouts, Params: userParams, IPParams: ipParams, KeyPrefix: "reset:"}
+		resetRateLimiter = &auth.RateLimiter{Lockouts: lockouts, Params: userParams, IPParams: ipParams, KeyPrefix: auth.ResetKeyPrefix}
 		// Throttles client secret guessing, namespaced the same way
 		// -- see oidcserver.Provider.RateLimiter.
 		oidcTokenRateLimiter = &auth.RateLimiter{Lockouts: lockouts, Params: userParams, IPParams: ipParams, KeyPrefix: "oidc-token:"}
@@ -357,8 +357,12 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 						reg.SMTPTestTotal.Inc(resultLabel(success))
 					}
 				},
-				Audit:  signIn.RecordAudit,
-				Logger: logger,
+				Sessions:  sessions,
+				Passwords: resetHandlers,
+				AuditLog:  auditStore,
+				Blocks:    &auth.Blocks{Lockouts: lockouts},
+				Audit:     signIn.RecordAudit,
+				Logger:    logger,
 			}
 			adminMux := adminHandlers.NewMux()
 			webMux.Handle("/admin", adminMux)

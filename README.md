@@ -63,7 +63,8 @@ This is a lightweight & secure alternative to hard to heavy (authentik), hard to
 - **Reverse-proxy aware**: correct client IP/scheme handling for rate
   limiting and audit logs when deployed behind a load balancer.
 - **Observability**: Prometheus metrics, structured JSON logs, `/healthz` and `/readyz`.
-- **Admin UI** (gated by a group setting): send test emails, view the 
+- **Admin UI** (gated by a group setting): see users and their access log, reset
+  passwords, lift login limits, sign people out, send test emails, view the
   group-inheritance graph, and optionally edit/save the declarative files from the browser
   (can be disabled, single-instance deployments only (might change in the future)).
 

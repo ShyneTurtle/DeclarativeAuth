@@ -1,6 +1,8 @@
-// Package admin is the small, separately-gated operator web UI: SMTP
-// configuration test, a group-inheritance graph view, and (feature-flagged,
-// single-instance deployments only) a declarative config editor. Every
+// Package admin is the small, separately-gated operator web UI:
+// managing users (as far as they aren't declared: passwords, sessions, access
+// log), an SMTP configuration test, a group-inheritance graph view, and
+// (feature-flagged, single-instance deployments only) a declarative config
+// editor. Every
 // route requires the authenticated web session to be a member of the
 // configured admin group.
 package admin
@@ -12,8 +14,10 @@ import (
 	"sync"
 
 	"declarativeauth/internal/appshell"
+	"declarativeauth/internal/auth"
 	"declarativeauth/internal/identity"
 	"declarativeauth/internal/mail"
+	"declarativeauth/internal/store"
 	"declarativeauth/internal/web"
 )
 
@@ -29,15 +33,16 @@ func mustParse(page string) *appshell.Page {
 var (
 	adminHomeTmpl    = mustParse("admin_home.html")
 	configEditorTmpl = mustParse("config_editor.html")
+	usersTmpl        = mustParse("users.html")
+	userTmpl         = mustParse("user.html")
 	forbiddenTmpl    = mustParse("forbidden.html")
 )
 
 type pageData struct {
 	Title               string
 	ConfigEditorEnabled bool
-	// Active identifies which top tab to highlight: "admin" (shared by the
-	// email-test and group-graph pages, which present as tabs of one
-	// section) or "config". The "My account" tab is never active from
+	// Active identifies which top tab to highlight: "users", "admin" (the
+	// group graph and the email test) or "config". The "My account" tab is never active from
 	// within the admin package -- it always points back to the web app.
 	Active string
 	// IsAdmin is true on every page but the refusal one -- they are reached only via
@@ -67,6 +72,12 @@ type Handlers struct {
 		IsForwardedHTTPS(r *http.Request) bool
 	}
 
+	// What the user list and pages are made of.
+	Sessions  *web.SessionManager
+	Passwords *web.ResetHandlers
+	AuditLog  *store.AuditStore
+	Blocks    *auth.Blocks
+
 	OnSMTPTest func(success bool)
 	// Audit records what an administrator did, see web.SignIn.RecordAudit.
 	Audit func(r *http.Request, username, event, detail string)
@@ -89,6 +100,8 @@ func (h *Handlers) NewMux() *http.ServeMux {
 	mux.HandleFunc("/admin", h.gate(h.handleAdmin))
 	mux.HandleFunc("/admin/smtp-test", h.gate(h.handleAdmin))
 	mux.HandleFunc("/admin/graph", h.gate(h.handleAdmin))
+	mux.HandleFunc("/admin/users", h.gate(h.handleUsers))
+	mux.HandleFunc("/admin/users/{username}", h.gate(h.handleUser))
 	if h.ConfigEditorEnabled {
 		// File identity is a path relative to h.IdentityPath, discovered
 		// dynamically (see config.ListIdentityFiles) rather than a fixed

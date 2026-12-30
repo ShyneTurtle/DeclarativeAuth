@@ -112,16 +112,11 @@ func (h *ResetHandlers) handleSendSetupLink(w http.ResponseWriter, r *http.Reque
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	raw, err := randomToken(32)
+	link, err := h.createLink(ctx, username, h.ttl(), true)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if err := h.Tokens.Create(ctx, hashToken(raw), username, h.ttl()); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	link := h.BaseURL + "/reset/confirm?token=" + raw
 	if err := h.Mail.SendReset(h.UI.DefaultLocale(), target.Email, link, h.ttl()); err != nil {
 		if h.Logger != nil {
 			h.Logger.Error("failed to send password setup email", "component", "web", "username", username, "error", err)
@@ -129,9 +124,45 @@ func (h *ResetHandlers) handleSendSetupLink(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "failed to send email: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	h.SignIn.RecordAudit(r, username, "password_reset_requested", "admin-triggered by "+requester)
+	h.SignIn.RecordAudit(r, username, "password_reset_requested", "by "+requester)
 	w.WriteHeader(http.StatusOK)
 }
+
+// createLink returns a new link to set username's password. emailed must tell
+// whether it goes to their mailbox and nowhere else.
+func (h *ResetHandlers) createLink(ctx context.Context, username string, ttl time.Duration, emailed bool) (string, error) {
+	raw, err := randomToken(32)
+	if err != nil {
+		return "", err
+	}
+	if err := h.Tokens.Create(ctx, hashToken(raw), username, ttl, emailed); err != nil {
+		return "", err
+	}
+	return h.BaseURL + "/reset/confirm?token=" + raw, nil
+}
+
+// CreateLink returns a link for an administrator to hand over themselves. It
+// stands in for the user's password but, unlike an emailed one, not for their
+// second factor.
+func (h *ResetHandlers) CreateLink(ctx context.Context, username string, ttl time.Duration) (string, error) {
+	return h.createLink(ctx, username, ttl, false)
+}
+
+// SetPassword sets username's password for an administrator, and signs the user
+// out everywhere. problem explains a password that was refused.
+func (h *ResetHandlers) SetPassword(ctx context.Context, r *http.Request, username, password string) (problem string, err error) {
+	if err := h.policy().Validate(password); err != nil {
+		return h.policyMessage(r, err), nil
+	}
+	encoded, err := h.Hasher.Hash(password)
+	if err != nil {
+		return "", err
+	}
+	return "", h.Accounts.ChangePassword(ctx, username, encoded, auth.NTHash(password), false)
+}
+
+// MinLength is the length required of new passwords.
+func (h *ResetHandlers) MinLength() int { return h.policy().MinLength }
 
 func (h *ResetHandlers) ttl() time.Duration {
 	if h.TTL == 0 {
@@ -240,17 +271,12 @@ func (h *ResetHandlers) sendInBackground(r *http.Request, target identity.User, 
 			h.SignIn.RecordAudit(r, target.Username, "password_reset_not_sent", "too_many")
 			return
 		}
-		raw, err := randomToken(32)
+		link, err := h.createLink(ctx, target.Username, h.ttl(), true)
 		if err != nil {
 			fail("internal", err)
 			return
 		}
-		if err := h.Tokens.Create(ctx, hashToken(raw), target.Username, h.ttl()); err != nil {
-			fail("internal", err)
-			return
-		}
 		h.SignIn.RecordAudit(r, target.Username, "password_reset_requested", "")
-		link := h.BaseURL + "/reset/confirm?token=" + raw
 		// Carries the original destination through the email link, so
 		// completing the reset can land the user back where they were
 		// headed instead of a bare, context-less /login.
@@ -374,7 +400,7 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if err := h.Accounts.ChangePassword(ctx, result.Username, encoded, auth.NTHash(password), true); err != nil {
+	if err := h.Accounts.ChangePassword(ctx, result.Username, encoded, auth.NTHash(password), result.Emailed); err != nil {
 		h.SignIn.fail(w, r, result.Username, err)
 		return
 	}
@@ -384,9 +410,10 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 	// making the user re-enter the password they just chose is redundant
 	// friction, and it's what previously stranded people on a bare /login with
 	// the original return_to (e.g. an OIDC /authorize redirect) lost. It stands
-	// in for the password only: MFA still applies. If it fails, the password
+	// in for the password only: MFA still applies, although an emailed link leaves
+	// no point in emailing a code too. If it fails, the password
 	// change itself already succeeded, so fall back to /login.
-	next, err := h.SignIn.Continue(ctx, w, r, result.Username, returnTo, true)
+	next, err := h.SignIn.Continue(ctx, w, r, result.Username, returnTo, result.Emailed)
 	if err != nil {
 		if h.Logger != nil {
 			h.Logger.Error("could not sign in after a password reset", "component", "web", "username", result.Username, "error", err)

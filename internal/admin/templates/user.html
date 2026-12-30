@@ -1,0 +1,114 @@
+{{define "content"}}
+{{if .Result}}<p class="success" role="status">{{icon "check"}}{{.Result}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{icon "warning"}}{{.Error}}</p>{{end}}
+
+<section>
+  <h1 id="user-title">{{.DisplayName}}</h1>
+  <p class="muted">
+    {{.Username}}{{if .Email}} · {{.Email}}{{end}} ·
+    {{if .Enabled}}<span class="badge badge-on">{{t "admin.enabled"}}</span>{{else}}<span class="badge badge-off">{{t "admin.disabled"}}</span>{{end}} ·
+    {{t "admin.last_login"}}{{t "common.colon"}} {{if .LastLogin}}{{time .LastLogin}}{{else}}{{t "admin.no_login"}}{{end}}
+  </p>
+</section>
+
+<section>
+  <h2>{{icon "key"}}{{t "user.password"}}</h2>
+  {{if .Managed}}
+  <p class="muted">{{t "user.password_managed"}}</p>
+  {{else if not .Enabled}}
+  <p class="muted">{{t "user.password_disabled"}}</p>
+  {{else}}
+  {{if .Link}}
+  <div class="new-link" role="status">
+    <label>{{t "user.link_created"}} {{time .LinkUntil}}
+      <input type="text" readonly value="{{.Link}}" id="reset-link">
+    </label>
+    <button type="button" class="secondary" data-copy="reset-link">{{icon "copy"}}<span>{{t "user.copy"}}</span></button>
+  </div>
+  {{end}}
+  <details class="action"{{if .Link}} open{{end}}>
+    <summary>{{t "user.link_title"}}</summary>
+    <p class="muted">{{t "user.link_intro"}}</p>
+    <form method="post" action="{{.URL}}" class="field-row">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="link">
+      <label>{{t "user.link_valid_for"}}
+        <span class="duration">
+          <input type="number" name="amount" value="1" min="1" max="43200" required>
+          <select name="unit" aria-label="{{t "user.link_unit"}}">
+            <option value="minutes">{{t "user.minutes"}}</option>
+            <option value="hours">{{t "user.hours"}}</option>
+            <option value="days" selected>{{t "user.days"}}</option>
+          </select>
+        </span>
+      </label>
+      <button type="submit">{{t "user.link_create"}}</button>
+    </form>
+  </details>
+  <details class="action">
+    <summary>{{t "user.password_title"}}</summary>
+    <p class="muted">{{t "user.password_intro" .MinLength}}</p>
+    <form method="post" action="{{.URL}}" class="field-row">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="password">
+      <label>{{t "reset.new_password"}}
+        <input type="password" name="password" autocomplete="new-password" minlength="{{.MinLength}}" required>
+      </label>
+      <label>{{t "reset.confirm_password"}}
+        <input type="password" name="password_confirm" autocomplete="new-password" minlength="{{.MinLength}}" required>
+      </label>
+      <button type="submit">{{t "reset.submit"}}</button>
+    </form>
+  </details>
+  {{end}}
+</section>
+
+<section>
+  <h2>{{icon "lock"}}{{t "user.limits"}}</h2>
+  {{if .Blocks}}
+  <ul class="blocks">
+    {{range .Blocks}}<li>{{.Label}} {{time .Until}}</li>{{end}}
+  </ul>
+  {{else}}
+  <p class="muted">{{t "user.not_blocked"}}</p>
+  {{end}}
+  <div class="button-row">
+    <form method="post" action="{{.URL}}">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="unblock">
+      <button type="submit" class="secondary">{{t "user.unblock"}}</button>
+    </form>
+  </div>
+</section>
+
+<section>
+  <h2>{{icon "devices"}}{{t "sessions.admin_title"}}</h2>
+  <p class="muted">{{t "sessions.admin_intro"}}</p>
+  {{template "sessions" .Sessions}}
+</section>
+
+<section>
+  <h2>{{icon "list"}}{{t "user.log"}}</h2>
+  {{if .Log}}
+  <div class="table-wrap">
+  <table class="log">
+    <thead><tr><th>{{t "user.log_when"}}</th><th>{{t "user.log_event"}}</th><th>{{t "sessions.ip"}}</th><th>{{t "user.log_device"}}</th></tr></thead>
+    <tbody>
+      {{range .Log}}
+      <tr{{if .Failed}} class="failed"{{end}}>
+        <td>{{time .At}}</td>
+        <td>{{.Event}}{{if .Detail}}<br><small>{{.Detail}}</small>{{end}}</td>
+        <td>{{.IP}}</td>
+        <td>{{.Device}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{if .Older}}<p class="log-older"><a class="btn secondary" href="{{.Older}}" data-older>{{t "user.log_older"}}</a></p>{{end}}
+  {{else}}
+  <p class="muted">{{t "user.log_empty"}}</p>
+  {{end}}
+</section>
+<script src="{{static "users.js"}}" defer></script>
+{{end}}
