@@ -9,6 +9,7 @@ import (
 	"embed"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/identity"
@@ -67,8 +68,18 @@ type Handlers struct {
 	}
 
 	OnSMTPTest func(success bool)
+	// Audit records what an administrator did, see web.SignIn.RecordAudit.
+	Audit func(r *http.Request, username, event, detail string)
 
 	Logger *slog.Logger
+
+	saving sync.Mutex
+}
+
+func (h *Handlers) audit(r *http.Request, username, event, detail string) {
+	if h.Audit != nil {
+		h.Audit(r, username, event, detail)
+	}
 }
 
 // NewMux builds the http.ServeMux for /admin/*, with every route gated

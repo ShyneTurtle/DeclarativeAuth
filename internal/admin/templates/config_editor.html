@@ -10,13 +10,14 @@
 {{if not .FilePath}}
 <p class="muted">{{t "config.empty"}}</p>
 {{else}}
-<p class="muted">{{t "config.intro"}}</p>
+<p class="muted">{{if .ReadOnly}}{{t "config.read_only"}}{{else}}{{t "config.intro"}}{{end}}</p>
 <form method="post" action="/admin/config/save/{{.FilePath}}" id="editor-form">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <textarea name="content" id="content" aria-label="{{.FilePath}}" spellcheck="false">{{.Content}}</textarea>
+  <input type="hidden" name="base" value="{{.Base}}">
+  <textarea name="content" id="content" aria-label="{{.FilePath}}" spellcheck="false"{{if .ReadOnly}} readonly{{end}}>{{.Content}}</textarea>
   <p id="validation-status"></p>
   <div class="button-row">
-    <button type="submit">{{icon "save"}}{{t "config.save"}}</button>
+    <button type="submit"{{if .ReadOnly}} disabled{{end}}>{{icon "save"}}{{t "config.save"}}</button>
     <a href="/admin/config/download/{{.FilePath}}" class="btn secondary">{{icon "download"}}{{t "config.download"}}</a>
   </div>
   {{if .Error}}<p class="error">{{icon "warning"}}{{.Error}}</p>{{end}}

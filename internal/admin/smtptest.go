@@ -43,6 +43,7 @@ func (h *Handlers) handleAdmin(w http.ResponseWriter, r *http.Request, username 
 		to := r.FormValue("to")
 		err := h.Mail.SendTest(h.UI.LocaleFor(r), to)
 		success := err == nil
+		h.audit(r, username, "smtp_test", to)
 		if h.OnSMTPTest != nil {
 			h.OnSMTPTest(success)
 		}
