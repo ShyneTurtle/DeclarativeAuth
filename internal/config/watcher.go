@@ -1,16 +1,13 @@
 package config
 
 import (
-	"io/fs"
+	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"declarativeauth/internal/identity"
-
-	"github.com/fsnotify/fsnotify"
 )
 
 // ReloadResult is passed to the watcher's OnReload callback after each
@@ -19,15 +16,17 @@ type ReloadResult struct {
 	Diff SnapshotDiff
 }
 
-// Watcher watches identityPath's parent directory for changes (to catch
-// Kubernetes ConfigMap ..data symlink swaps) and hot-reloads the identity
-// Snapshot into holder on any change, debounced and validated.
+// Watcher hot-reloads the identity Snapshot into Holder whenever a file under
+// IdentityPath changes, debounced and validated.
 type Watcher struct {
 	IdentityPath string
 	Debounce     time.Duration
 	Holder       *SnapshotHolder
 	Logger       *slog.Logger
 	OnReload     func(ReloadResult)
+	// BeforeApply is called with every snapshot, the initial one included,
+	// just before it takes effect.
+	BeforeApply func(*identity.Snapshot)
 
 	metrics WatcherMetrics
 }
@@ -39,6 +38,7 @@ type WatcherMetrics struct {
 	ReloadSuccess func()
 	ReloadFailure func()
 	ChangeCount   func(kind string, n int)
+	Duration      func(time.Duration)
 }
 
 // SetMetrics wires optional Prometheus counters into the watcher.
@@ -53,7 +53,7 @@ func (w *Watcher) LoadInitial() error {
 	if err != nil {
 		return err
 	}
-	w.Holder.Set(snap)
+	w.apply(snap)
 	if w.Logger != nil {
 		w.Logger.Info("identity config loaded",
 			"component", "config",
@@ -94,86 +94,74 @@ func (w *Watcher) warnCustomAttributeConflicts(snap *identity.Snapshot) {
 	}
 }
 
-// Run watches for changes and hot-reloads until ctx-like stop via close of
-// done channel; blocks, intended to run in its own goroutine.
+func (w *Watcher) apply(snap *identity.Snapshot) {
+	if w.BeforeApply != nil {
+		w.BeforeApply(snap)
+	}
+	w.Holder.Set(snap)
+}
+
+// Run watches for changes and hot-reloads until stop is closed; blocks,
+// intended to run in its own goroutine.
 //
-// fsnotify has no native recursive-watch support, so every subdirectory
-// under IdentityPath is added individually (mirroring yamlFilesUnder's
-// dot-directory skip, for the same Kubernetes ConfigMap/Secret-internals
-// reason) -- this matters not just for arbitrarily nested identity YAML,
-// but for a passwordHashFile secret mounted under a subdirectory of
-// IdentityPath: without watching that subdirectory too, rotating the
-// secret would silently never trigger a reload. A directory created after
-// startup is picked up as its own Create event and added on the fly.
+// It polls: comparing the size and modification time of a handful of files
+// costs next to nothing, and unlike filesystem notifications it doesn't care
+// how the files got replaced -- edited in place, renamed over, behind a
+// symlink that now points elsewhere (Kubernetes ConfigMaps), in a directory
+// that was itself replaced, or on a network or Docker Desktop mount that
+// doesn't deliver notifications at all.
 func (w *Watcher) Run(stop <-chan struct{}) error {
-	fsw, err := fsnotify.NewWatcher()
-	if err != nil {
-		return err
-	}
-	defer fsw.Close()
+	ticker := time.NewTicker(min(max(w.Debounce, 50*time.Millisecond), time.Second))
+	defer ticker.Stop()
 
-	if err := addRecursive(fsw, w.IdentityPath); err != nil {
-		return err
-	}
-
-	var timer *time.Timer
-	debounced := make(chan struct{}, 1)
-
+	// Empty, so that a change made since LoadInitial is noticed: reloading an
+	// unchanged configuration does nothing.
+	seen, loaded := "", ""
+	changedAt := time.Now()
 	for {
 		select {
 		case <-stop:
 			return nil
-		case ev, ok := <-fsw.Events:
-			if !ok {
-				return nil
+		case <-ticker.C:
+			if state := w.state(); state != seen {
+				seen, changedAt = state, time.Now()
 			}
-			if ev.Has(fsnotify.Create) {
-				if info, err := os.Stat(ev.Name); err == nil && info.IsDir() && !strings.HasPrefix(filepath.Base(ev.Name), ".") {
-					if err := addRecursive(fsw, ev.Name); err != nil && w.Logger != nil {
-						w.Logger.Error("failed to watch new identity subdirectory", "component", "config", "path", ev.Name, "error", err)
-					}
-				}
+			// Wait for the files to settle, so as not to read a half-written
+			// one, or half of a change spanning several.
+			if seen != loaded && time.Since(changedAt) >= w.Debounce {
+				loaded = seen
+				w.reload()
 			}
-			if timer == nil {
-				timer = time.AfterFunc(w.Debounce, func() {
-					select {
-					case debounced <- struct{}{}:
-					default:
-					}
-				})
-			} else {
-				timer.Reset(w.Debounce)
-			}
-		case err, ok := <-fsw.Errors:
-			if !ok {
-				return nil
-			}
-			if w.Logger != nil {
-				w.Logger.Error("config watcher error", "component", "config", "error", err)
-			}
-		case <-debounced:
-			w.reload()
 		}
 	}
 }
 
-// addRecursive adds root and every non-dot subdirectory under it to fsw.
-func addRecursive(fsw *fsnotify.Watcher, root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+// state is a fingerprint of everything LoadIdentity reads.
+func (w *Watcher) state() string {
+	files, err := identityFiles(w.IdentityPath)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if snap := w.Holder.Get(); snap != nil {
+		files = append(files, snap.PasswordHashFiles...) // may be elsewhere
+	}
+	var b strings.Builder
+	for _, f := range files {
+		info, err := os.Stat(f)
 		if err != nil {
-			return err
+			fmt.Fprintf(&b, "%s: %v\n", f, err)
+			continue
 		}
-		if !d.IsDir() {
-			return nil
-		}
-		if path != root && strings.HasPrefix(d.Name(), ".") {
-			return filepath.SkipDir
-		}
-		return fsw.Add(path)
-	})
+		fmt.Fprintf(&b, "%s: %d %d\n", f, info.Size(), info.ModTime().UnixNano())
+	}
+	return b.String()
 }
 
 func (w *Watcher) reload() {
+	start := time.Now()
+	if w.metrics.Duration != nil {
+		defer func() { w.metrics.Duration(time.Since(start)) }()
+	}
 	old := w.Holder.Get()
 	snap, err := LoadIdentity(w.IdentityPath)
 	if err != nil {
@@ -190,7 +178,7 @@ func (w *Watcher) reload() {
 		return
 	}
 	diff := DiffSnapshots(old, snap)
-	w.Holder.Set(snap)
+	w.apply(snap)
 
 	if w.metrics.ReloadSuccess != nil {
 		w.metrics.ReloadSuccess()

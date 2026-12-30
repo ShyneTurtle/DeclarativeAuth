@@ -2,11 +2,9 @@ package config
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,24 +19,16 @@ import (
 // file must declare, alongside a recognized "kind" (see loadFile below).
 const configAPIVersion = "declarativeauth.io/v1"
 
-// fileHeader is the minimal shape peeked at to decide whether a YAML file
-// under the identity directory is one of ours, and if so, which kind.
-type fileHeader struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-}
-
 // LoadIdentity recursively scans every .yaml/.yml file under dir (skipping
 // dotfiles/dot-directories, e.g. Kubernetes ConfigMap/Secret's internal
-// "..data" symlink and timestamped backing directories), parses the ones
+// "..data" symlink and timestamped backing directories), parses the documents
 // carrying a recognized header (apiVersion: declarativeauth.io/v1, kind:
 // UserList | GroupList | OIDCClientList), and returns a fully-resolved
-// Snapshot. A file without a recognized header -- wrong/missing apiVersion,
-// unknown kind, or not even valid YAML -- is silently ignored, so the
-// identity directory can be organized however you like: any file names,
-// nested subdirectories, unrelated YAML mixed in. A file that DOES declare
-// a recognized header is held to strict validation, though -- typos in a
-// file that claims to be ours are a real error, not something to ignore.
+// Snapshot. YAML without our apiVersion is ignored, so the identity directory
+// can be organized however you like: any file names, nested subdirectories,
+// several documents per file, unrelated YAML mixed in. Anything that may be
+// ours but can't be understood -- a syntax error, a misspelled kind or field --
+// is an error, see readDocuments.
 //
 // Both users.yaml-equivalent and groups.yaml-equivalent content are
 // optional: zero declared groups is fine as long as no user references
@@ -55,36 +45,37 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 
 	groups := map[string]identity.Group{}
 	users := map[string]identity.User{}
-	emails := map[string]string{}
+	groupNames, usernames, emails := uniqueNames{}, uniqueNames{}, uniqueNames{}
 	oidcClients := map[string]identity.OIDCClient{}
 	var rawBytes []byte
 
-	for _, f := range files {
-		b, err := os.ReadFile(f)
+	var docs []document
+	for _, path := range files {
+		d, content, err := readDocuments(path)
 		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", f, err)
+			return nil, err
 		}
+		docs = append(docs, d...)
+		if len(d) > 0 {
+			rawBytes = append(rawBytes, content...)
+		}
+	}
+	var hashFiles []string
 
-		var hdr fileHeader
-		if err := yaml.Unmarshal(b, &hdr); err != nil {
-			continue // not a YAML mapping we can even inspect -- not ours
-		}
-		if hdr.APIVersion != configAPIVersion {
-			continue
-		}
-
-		switch hdr.Kind {
+	for _, doc := range docs {
+		f, b := doc.Source, doc.Raw
+		switch doc.Kind {
 		case "GroupList":
 			var gf GroupFile
 			if err := yaml.UnmarshalStrict(b, &gf); err != nil {
 				return nil, fmt.Errorf("parsing %s: %w", f, err)
 			}
 			for _, g := range gf.Groups {
-				if g.Name == "" {
-					return nil, fmt.Errorf("%s: group with empty name", f)
+				if err := checkName(g.Name); err != nil {
+					return nil, fmt.Errorf("%s: group: %w", f, err)
 				}
-				if _, exists := groups[g.Name]; exists {
-					return nil, fmt.Errorf("%s: duplicate group name %q", f, g.Name)
+				if existing, ok := groupNames.add(g.Name, g.Name); !ok {
+					return nil, fmt.Errorf("%s: duplicate group name %q (already declared as %q)", f, g.Name, existing)
 				}
 				customAttr, err := normalizeCustomAttributes(f, fmt.Sprintf("group %q customAttribute", g.Name), g.CustomAttribute)
 				if err != nil {
@@ -101,7 +92,7 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 				groups[g.Name] = identity.Group{
 					Name:                       g.Name,
 					Description:                g.Description,
-					MemberOfGroups:             g.MemberOfGroups,
+					MemberOfGroups:             withoutDuplicates(g.MemberOfGroups),
 					RequireMFA:                 g.RequireMFA,
 					CustomAttributes:           customAttr,
 					UserCustomAttributes:       userCustomAttr,
@@ -115,17 +106,19 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 				return nil, fmt.Errorf("parsing %s: %w", f, err)
 			}
 			for _, u := range uf.Users {
-				if u.Username == "" {
-					return nil, fmt.Errorf("%s: user with empty username", f)
+				if err := checkUsername(u.Username); err != nil {
+					return nil, fmt.Errorf("%s: user: %w", f, err)
 				}
-				if _, exists := users[u.Username]; exists {
-					return nil, fmt.Errorf("%s: duplicate username %q", f, u.Username)
+				if existing, ok := usernames.add(u.Username, u.Username); !ok {
+					return nil, fmt.Errorf("%s: duplicate username %q (already declared as %q)", f, u.Username, existing)
 				}
 				if u.Email != "" {
-					if existing, ok := emails[u.Email]; ok {
+					if err := checkEmail(u.Email); err != nil {
+						return nil, fmt.Errorf("%s: user %q: %w", f, u.Username, err)
+					}
+					if existing, ok := emails.add(u.Email, u.Username); !ok {
 						return nil, fmt.Errorf("%s: duplicate email %q (users %q and %q)", f, u.Email, existing, u.Username)
 					}
-					emails[u.Email] = u.Username
 				}
 				enabled := true
 				if u.Enabled != nil {
@@ -136,6 +129,9 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 					return nil, err
 				}
 				rawBytes = append(rawBytes, hashSourceBytes...)
+				if u.PasswordHashFile != "" {
+					hashFiles = append(hashFiles, passwordHashPath(dir, u.PasswordHashFile))
+				}
 				customAttr, err := normalizeCustomAttributes(f, fmt.Sprintf("user %q customAttribute", u.Username), u.CustomAttribute)
 				if err != nil {
 					return nil, err
@@ -147,7 +143,7 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 					Name:             u.Name,
 					DisplayName:      u.DisplayName,
 					Enabled:          enabled,
-					MemberOfGroups:   u.MemberOfGroups,
+					MemberOfGroups:   withoutDuplicates(u.MemberOfGroups),
 					MFAEnabled:       u.MFAEnabled,
 					PasswordHash:     passwordHash,
 					CustomAttributes: customAttr,
@@ -160,8 +156,8 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 				return nil, fmt.Errorf("parsing %s: %w", f, err)
 			}
 			for _, c := range cf.Clients {
-				if c.ClientID == "" {
-					return nil, fmt.Errorf("%s: OIDC client with empty clientID", f)
+				if err := checkClient(c); err != nil {
+					return nil, fmt.Errorf("%s: OIDC client: %w", f, err)
 				}
 				if _, exists := oidcClients[c.ClientID]; exists {
 					return nil, fmt.Errorf("%s: duplicate OIDC clientID %q", f, c.ClientID)
@@ -178,16 +174,19 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 					PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
 					Public:                 c.Public,
 					ClientSecret:           c.ClientSecret,
+					Scopes:                 c.Scopes,
 				}
 			}
-
-		default:
-			continue // recognized apiVersion, but not a kind this build knows -- ignore
 		}
-
-		rawBytes = append(rawBytes, b...)
 	}
 
+	// A login form takes either, so an account named like someone else's email
+	// would capture their logins.
+	for email, owner := range emails {
+		if other, taken := usernames[email]; taken && other != owner {
+			return nil, fmt.Errorf("username %q is the email address of user %q", other, owner)
+		}
+	}
 	if err := identity.CheckReferences(users, groups); err != nil {
 		return nil, err
 	}
@@ -209,6 +208,7 @@ func LoadIdentity(dir string) (*identity.Snapshot, error) {
 		CustomAttributeConflicts: attrConflicts,
 		LoadedAt:                 time.Now(),
 		SourceHash:               hashBytes(rawBytes),
+		PasswordHashFiles:        hashFiles,
 	}, nil
 }
 
@@ -219,7 +219,8 @@ type IdentityFile struct {
 	// regardless of OS -- suitable for both display and round-tripping
 	// back into ResolveIdentityFile.
 	Path string
-	// Kind is "UserList", "GroupList", or "OIDCClientList".
+	// Kind is "UserList", "GroupList", or "OIDCClientList" (that of the first
+	// document), or empty if the file is currently broken.
 	Kind string
 }
 
@@ -237,27 +238,20 @@ func ListIdentityFiles(dir string) ([]IdentityFile, error) {
 	}
 	var out []IdentityFile
 	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", f, err)
-		}
-		var hdr fileHeader
-		if err := yaml.Unmarshal(b, &hdr); err != nil {
+		// One we can't read is still listed, for the editor to repair it.
+		kind := ""
+		docs, _, err := readDocuments(f)
+		if err == nil && len(docs) == 0 {
 			continue
 		}
-		if hdr.APIVersion != configAPIVersion {
-			continue
-		}
-		switch hdr.Kind {
-		case "GroupList", "UserList", "OIDCClientList":
-		default:
-			continue
+		if len(docs) > 0 {
+			kind = docs[0].Kind
 		}
 		rel, err := filepath.Rel(dir, f)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, IdentityFile{Path: filepath.ToSlash(rel), Kind: hdr.Kind})
+		out = append(out, IdentityFile{Path: filepath.ToSlash(rel), Kind: kind})
 	}
 	return out, nil
 }
@@ -296,11 +290,7 @@ func resolvePasswordHash(dir, f string, u UserSpec) (hash string, raw []byte, er
 		return u.PasswordHash, []byte(u.PasswordHash), nil
 	}
 	if u.PasswordHashFile != "" {
-		path := u.PasswordHashFile
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(dir, path)
-		}
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(passwordHashPath(dir, u.PasswordHashFile))
 		if err != nil {
 			return "", nil, fmt.Errorf("%s: user %q passwordHashFile %s: %w", f, u.Username, u.PasswordHashFile, err)
 		}
@@ -311,6 +301,13 @@ func resolvePasswordHash(dir, f string, u UserSpec) (hash string, raw []byte, er
 		return hash, b, nil
 	}
 	return "", nil, nil
+}
+
+func passwordHashPath(dir, file string) string {
+	if filepath.IsAbs(file) {
+		return file
+	}
+	return filepath.Join(dir, file)
 }
 
 // reservedAttributeNames are the fixed LDAP attribute names this server
@@ -351,7 +348,11 @@ func normalizeCustomAttributes(f, context string, raw map[string]interface{}) (m
 		return nil, nil
 	}
 	out := make(map[string][]string, len(raw))
+	names := uniqueNames{}
 	for name, v := range raw {
+		if existing, ok := names.add(name, name); !ok {
+			return nil, fmt.Errorf("%s: %s: attribute %q is declared twice (also as %q)", f, context, name, existing)
+		}
 		if !customAttributeNamePattern.MatchString(name) {
 			return nil, fmt.Errorf("%s: %s: attribute name %q is not a valid LDAP attribute name (must start with a letter, followed only by letters, digits, or hyphens)", f, context, name)
 		}
@@ -412,41 +413,4 @@ func customAttributeScalarString(v interface{}) (string, error) {
 	default:
 		return "", fmt.Errorf("value %v is not representable as an LDAP attribute value (must be a string, number, boolean, or a list of those)", v)
 	}
-}
-
-// yamlFilesUnder recursively finds every *.yaml/*.yml file under dir, in a
-// deterministic (sorted) order so SourceHash is stable across reloads that
-// change nothing. Dotfiles and dot-directories are skipped -- most notably
-// Kubernetes ConfigMap/Secret volumes, where the mount root contains a
-// "..data" symlink (to the real, timestamped backing directory) alongside
-// the individual key symlinks at the top level; without this skip, walking
-// into "..data" would visit every declared file a second time under a
-// different path and every entry would come back "duplicate".
-func yamlFilesUnder(dir string) ([]string, error) {
-	var files []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		name := d.Name()
-		if d.IsDir() {
-			if path != dir && strings.HasPrefix(name, ".") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasPrefix(name, ".") {
-			return nil
-		}
-		switch strings.ToLower(filepath.Ext(name)) {
-		case ".yaml", ".yml":
-			files = append(files, path)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	sort.Strings(files)
-	return files, nil
 }

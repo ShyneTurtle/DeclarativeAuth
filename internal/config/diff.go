@@ -1,6 +1,8 @@
 package config
 
 import (
+	"maps"
+	"slices"
 	"sort"
 
 	"declarativeauth/internal/identity"
@@ -90,25 +92,30 @@ func DiffSnapshots(old, updated *identity.Snapshot) SnapshotDiff {
 }
 
 func usersEqual(a, b identity.User) bool {
-	if a.Email != b.Email || a.FirstName != b.FirstName || a.Name != b.Name ||
-		a.DisplayName != b.DisplayName || a.Enabled != b.Enabled || a.MFAEnabled != b.MFAEnabled {
-		return false
-	}
-	return stringSlicesEqualAsSets(a.MemberOfGroups, b.MemberOfGroups)
+	return a.Email == b.Email && a.FirstName == b.FirstName && a.Name == b.Name &&
+		a.DisplayName == b.DisplayName && a.Enabled == b.Enabled && a.MFAEnabled == b.MFAEnabled &&
+		a.PasswordHash == b.PasswordHash &&
+		stringSlicesEqualAsSets(a.MemberOfGroups, b.MemberOfGroups) &&
+		attributesEqual(a.CustomAttributes, b.CustomAttributes)
 }
 
 func groupsEqual(a, b identity.Group) bool {
-	if a.Description != b.Description || a.RequireMFA != b.RequireMFA {
-		return false
-	}
-	return stringSlicesEqualAsSets(a.MemberOfGroups, b.MemberOfGroups)
+	return a.Description == b.Description && a.RequireMFA == b.RequireMFA &&
+		stringSlicesEqualAsSets(a.MemberOfGroups, b.MemberOfGroups) &&
+		attributesEqual(a.CustomAttributes, b.CustomAttributes) &&
+		attributesEqual(a.UserCustomAttributes, b.UserCustomAttributes) &&
+		attributesEqual(a.DirectUserCustomAttributes, b.DirectUserCustomAttributes)
 }
 
 func oidcClientsEqual(a, b identity.OIDCClient) bool {
-	if a.Public != b.Public || a.ClientSecret != b.ClientSecret {
-		return false
-	}
-	return stringSlicesEqualAsSets(a.RedirectURIs, b.RedirectURIs)
+	return a.Public == b.Public && a.ClientSecret == b.ClientSecret &&
+		stringSlicesEqualAsSets(a.RedirectURIs, b.RedirectURIs) &&
+		stringSlicesEqualAsSets(a.PostLogoutRedirectURIs, b.PostLogoutRedirectURIs) &&
+		stringSlicesEqualAsSets(a.Scopes, b.Scopes)
+}
+
+func attributesEqual(a, b map[string][]string) bool {
+	return maps.EqualFunc(a, b, slices.Equal[[]string])
 }
 
 func stringSlicesEqualAsSets(a, b []string) bool {

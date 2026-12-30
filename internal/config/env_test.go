@@ -293,3 +293,54 @@ func TestLoadServerConfigFromEnv_BrandNameIsTheDefaultLabel(t *testing.T) {
 		t.Errorf("explicit TOTP issuer overridden: %q", cfg.TOTP.Issuer)
 	}
 }
+
+func TestLoadServerConfigFromEnv_SMTPDefaults(t *testing.T) {
+	for host, wantTLS := range map[string]bool{
+		"smtp.example.com": true,
+		"192.168.1.10":     true,
+		"2001:db8::1":      true,
+		"mailcatcher":      false,
+		"localhost":        false,
+		"127.0.0.1":        false,
+		"::1":              false,
+	} {
+		t.Setenv(EnvSMTPHost, host)
+		cfg, err := LoadServerConfigFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SMTP.RequireTLS != wantTLS {
+			t.Errorf("%s: RequireTLS = %v, want %v", host, cfg.SMTP.RequireTLS, wantTLS)
+		}
+	}
+
+	t.Setenv(EnvOIDCIssuer, "https://auth.example.com:8443")
+	t.Setenv(EnvBrandingName, "Example, Corp")
+	cfg, err := LoadServerConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"Example, Corp" <no-reply@auth.example.com>`; cfg.SMTP.From != want {
+		t.Errorf("From = %s, want %s", cfg.SMTP.From, want)
+	}
+}
+
+func TestLoadServerConfigFromEnv_RejectsInvalidValues(t *testing.T) {
+	for _, tc := range [][2]string{
+		{EnvSMTPTimeout, "0s"},
+		{EnvSMTPTimeout, "-1s"},
+		{EnvAuditRetention, "-1h"},
+		{EnvAuditRetention, "30d"},
+		{EnvOIDCRefreshTokenTTL, "0"},
+		{EnvTLSMinVersion, "1.1"},
+		{EnvDatabaseMaxConns, "99999999999"},
+		{EnvSMTPRequireTLS, "maybe"},
+	} {
+		t.Run(tc[0]+"="+tc[1], func(t *testing.T) {
+			t.Setenv(tc[0], tc[1])
+			if _, err := LoadServerConfigFromEnv(); err == nil {
+				t.Error("accepted")
+			}
+		})
+	}
+}

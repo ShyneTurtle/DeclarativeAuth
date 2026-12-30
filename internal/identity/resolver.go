@@ -2,6 +2,7 @@ package identity
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -168,6 +169,7 @@ func ResolveFlattenedMemberOf(users map[string]User, groups map[string]Group) ma
 // ResolveCustomAttributes' conflict messages.
 type customAttrSource struct {
 	label  string
+	name   string // as declared
 	values []string
 }
 
@@ -206,6 +208,8 @@ func ResolveCustomAttributes(users map[string]User, groups map[string]Group, fla
 	perUser = make(map[string]map[string][]string, len(users))
 	for _, username := range usernames {
 		u := users[username]
+		// Keyed by lower-cased name: LDAP attribute names ignore case, so
+		// "costCenter" and "costcenter" are the same attribute.
 		contributions := map[string][]customAttrSource{}
 		addContribution := func(label string, attrs map[string][]string) {
 			keys := make([]string, 0, len(attrs))
@@ -214,7 +218,8 @@ func ResolveCustomAttributes(users map[string]User, groups map[string]Group, fla
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				contributions[k] = append(contributions[k], customAttrSource{label: label, values: attrs[k]})
+				key := strings.ToLower(k)
+				contributions[key] = append(contributions[key], customAttrSource{label: label, name: k, values: attrs[k]})
 			}
 		}
 
@@ -227,6 +232,7 @@ func ResolveCustomAttributes(users map[string]User, groups map[string]Group, fla
 		}
 		directGroups := append([]string{}, u.MemberOfGroups...)
 		sort.Strings(directGroups)
+		directGroups = slices.Compact(directGroups)
 		for _, group := range directGroups {
 			if g, ok := groups[group]; ok {
 				addContribution(fmt.Sprintf("group %q's directUserCustomAttribute", group), g.DirectUserCustomAttributes)
@@ -248,10 +254,10 @@ func ResolveCustomAttributes(users map[string]User, groups map[string]Group, fla
 					labels[i] = s.label
 				}
 				conflicts = append(conflicts, fmt.Sprintf("user %q: attribute %q declared by more than one source (%s) -- dropped",
-					username, k, strings.Join(labels, ", ")))
+					username, sources[0].name, strings.Join(labels, ", ")))
 				continue
 			}
-			resolved[k] = sources[0].values
+			resolved[sources[0].name] = sources[0].values
 		}
 		if len(resolved) > 0 {
 			perUser[username] = resolved

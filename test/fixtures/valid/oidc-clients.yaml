@@ -12,3 +12,5 @@ clients:
       - http://localhost:9001/callback
     public: false
     clientSecret: s3cret-value
+    scopes:
+      - api:read

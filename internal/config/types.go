@@ -119,6 +119,10 @@ type OIDCClientSpec struct {
 	// Public: false = confidential client -- ClientSecret must also be set.
 	Public       bool   `json:"public"`
 	ClientSecret string `json:"clientSecret"`
+	// Scopes lists the scopes this client may be granted besides the standard
+	// ones (openid, profile, email, groups), for services that authorize
+	// requests based on the scopes in an access token.
+	Scopes []string `json:"scopes"`
 }
 
 // ServerConfig is the server's runtime configuration: listeners, database,
@@ -151,6 +155,9 @@ type ServerConfig struct {
 	WebAuthn        WebAuthnConfig
 	TOTP            TOTPConfig
 	Verify          VerifyConfig
+	// AuditRetention is how long the login history is kept, see
+	// EnvAuditRetention.
+	AuditRetention Duration
 }
 
 // VerifyConfig configures the credential-verification API: an HTTPS endpoint
@@ -283,6 +290,8 @@ type SMTPConfig struct {
 	// self-signed or otherwise unverifiable cert you can't fix the trust
 	// store for -- it makes the connection vulnerable to MITM.
 	InsecureSkipVerify bool
+	// RequireTLS refuses a relay without STARTTLS, see EnvSMTPRequireTLS.
+	RequireTLS bool
 }
 
 type MetricsConfig struct {

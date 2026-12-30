@@ -2,6 +2,9 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"regexp"
@@ -18,7 +21,7 @@ import (
 var sambaDomainSIDPattern = regexp.MustCompile(`^S-1-5-21-\d+-\d+-\d+$`)
 
 // Environment variable names for every ServerConfig field. There is no
-// server config FILE -- see .env.example at the repo root for the same
+// server config FILE -- see examples/.env.example for the same
 // list with defaults, descriptions, and required/optional status.
 const (
 	EnvLogLevel  = "DECLARATIVEAUTH_LOG_LEVEL"
@@ -92,6 +95,15 @@ const (
 	EnvSMTPImplicitTLS        = "DECLARATIVEAUTH_SMTP_IMPLICIT_TLS"
 	EnvSMTPTimeout            = "DECLARATIVEAUTH_SMTP_TIMEOUT"
 	EnvSMTPInsecureSkipVerify = "DECLARATIVEAUTH_SMTP_INSECURE_SKIP_VERIFY"
+
+	// EnvSMTPRequireTLS refuses to send through a relay that offers no
+	// encryption. It defaults to true, except for a relay that is on this
+	// machine or next to it (see isLocalRelay).
+	EnvSMTPRequireTLS = "DECLARATIVEAUTH_SMTP_REQUIRE_TLS"
+
+	// EnvAuditRetention is how long the history of logins and administrative
+	// actions is kept. The default, 0, keeps it forever.
+	EnvAuditRetention = "DECLARATIVEAUTH_AUDIT_RETENTION"
 
 	EnvMetricsListenAddr = "DECLARATIVEAUTH_METRICS_LISTEN_ADDR"
 
@@ -170,8 +182,8 @@ const (
 )
 
 // LoadServerConfigFromEnv builds the server's runtime configuration purely
-// from environment variables (12-factor style) -- see .env.example at the
-// repo root for the full list with defaults and descriptions. The only
+// from environment variables (12-factor style) -- see
+// examples/.env.example for the full list with defaults and descriptions. The only
 // YAML this project reads is the declarative identity
 // (users.yaml/groups.yaml, at EnvIdentityPath), which is a deliberately
 // different kind of input: who exists, not how the server runs.
@@ -252,7 +264,7 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.Database.MaxConns, err = getenvInt32(EnvDatabaseMaxConns, 10); err != nil {
 		return nil, err
 	}
-	if cfg.Database.ConnectTimeout, err = getenvDuration(EnvDatabaseConnectTimeout, 5*time.Second); err != nil {
+	if cfg.Database.ConnectTimeout, err = getenvPositiveDuration(EnvDatabaseConnectTimeout, 5*time.Second); err != nil {
 		return nil, err
 	}
 	if cfg.LDAP.AllowAnonymousBind, err = getenvBool(EnvLDAPAllowAnonymousBind, false); err != nil {
@@ -279,13 +291,13 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.OIDC.SigningAlg != "ES256" && cfg.OIDC.SigningAlg != "RS256" {
 		return nil, fmt.Errorf("%s: unsupported signing algorithm %q (must be ES256 or RS256)", EnvOIDCSigningAlg, cfg.OIDC.SigningAlg)
 	}
-	if cfg.OIDC.KeyRotationInterval, err = getenvDuration(EnvOIDCKeyRotationInterval, 720*time.Hour); err != nil {
+	if cfg.OIDC.KeyRotationInterval, err = getenvPositiveDuration(EnvOIDCKeyRotationInterval, 720*time.Hour); err != nil {
 		return nil, err
 	}
 	if cfg.OIDC.KeyOverlap, err = getenvDuration(EnvOIDCKeyOverlap, 24*time.Hour); err != nil {
 		return nil, err
 	}
-	if cfg.OIDC.RefreshTokenTTL, err = getenvDuration(EnvOIDCRefreshTokenTTL, 720*time.Hour); err != nil {
+	if cfg.OIDC.RefreshTokenTTL, err = getenvPositiveDuration(EnvOIDCRefreshTokenTTL, 720*time.Hour); err != nil {
 		return nil, err
 	}
 	if cfg.SMTP.Port, err = getenvInt(EnvSMTPPort, 0); err != nil {
@@ -294,11 +306,25 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.SMTP.ImplicitTLS, err = getenvBool(EnvSMTPImplicitTLS, false); err != nil {
 		return nil, err
 	}
-	if cfg.SMTP.Timeout, err = getenvDuration(EnvSMTPTimeout, 10*time.Second); err != nil {
+	if cfg.SMTP.Timeout, err = getenvPositiveDuration(EnvSMTPTimeout, 10*time.Second); err != nil {
 		return nil, err
 	}
 	if cfg.SMTP.InsecureSkipVerify, err = getenvBool(EnvSMTPInsecureSkipVerify, false); err != nil {
 		return nil, err
+	}
+	if cfg.SMTP.RequireTLS, err = getenvBool(EnvSMTPRequireTLS, !isLocalRelay(cfg.SMTP.Host)); err != nil {
+		return nil, err
+	}
+	if cfg.SMTP.Host != "" && cfg.SMTP.From == "" {
+		if u, perr := url.Parse(cfg.OIDC.Issuer); perr == nil && u.Hostname() != "" {
+			cfg.SMTP.From = (&mail.Address{Name: cfg.Branding.Name, Address: "no-reply@" + u.Hostname()}).String()
+		}
+	}
+	if cfg.AuditRetention, err = getenvDuration(EnvAuditRetention, 0); err != nil {
+		return nil, err
+	}
+	if v := cfg.TLS.MinVersion; v != "1.2" && v != "1.3" {
+		return nil, fmt.Errorf("%s: unsupported version %q (must be 1.2 or 1.3)", EnvTLSMinVersion, v)
 	}
 	if cfg.Identity.ReloadDebounce, err = getenvDuration(EnvIdentityReloadDebounce, 500*time.Millisecond); err != nil {
 		return nil, err
@@ -313,17 +339,17 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	// Disabled (0) by default: a hard lockout -- account or IP -- is itself
 	// a denial-of-service lever for anyone who knows a target's username,
 	// or shares a NAT/VPN/CGNAT egress IP with an attacker. Operators who
-	// want it can opt in; see the DoS tradeoff noted in .env.example.
+	// want it can opt in; see the DoS tradeoff noted in examples/.env.example.
 	if cfg.RateLimit.Threshold, err = getenvInt(EnvRateLimitThreshold, 0); err != nil {
 		return nil, err
 	}
-	if cfg.RateLimit.BackoffBase, err = getenvDuration(EnvRateLimitBackoffBase, time.Second); err != nil {
+	if cfg.RateLimit.BackoffBase, err = getenvPositiveDuration(EnvRateLimitBackoffBase, time.Second); err != nil {
 		return nil, err
 	}
-	if cfg.RateLimit.BackoffMax, err = getenvDuration(EnvRateLimitBackoffMax, 15*time.Minute); err != nil {
+	if cfg.RateLimit.BackoffMax, err = getenvPositiveDuration(EnvRateLimitBackoffMax, 15*time.Minute); err != nil {
 		return nil, err
 	}
-	if cfg.RateLimit.Window, err = getenvDuration(EnvRateLimitWindow, 24*time.Hour); err != nil {
+	if cfg.RateLimit.Window, err = getenvPositiveDuration(EnvRateLimitWindow, 24*time.Hour); err != nil {
 		return nil, err
 	}
 	// Independent from the account dimension above: its own threshold
@@ -332,13 +358,13 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	if cfg.RateLimit.IPThreshold, err = getenvInt(EnvRateLimitIPThreshold, 0); err != nil {
 		return nil, err
 	}
-	if cfg.RateLimit.IPBackoffBase, err = getenvDuration(EnvRateLimitIPBackoffBase, time.Second); err != nil {
+	if cfg.RateLimit.IPBackoffBase, err = getenvPositiveDuration(EnvRateLimitIPBackoffBase, time.Second); err != nil {
 		return nil, err
 	}
-	if cfg.RateLimit.IPBackoffMax, err = getenvDuration(EnvRateLimitIPBackoffMax, 15*time.Minute); err != nil {
+	if cfg.RateLimit.IPBackoffMax, err = getenvPositiveDuration(EnvRateLimitIPBackoffMax, 15*time.Minute); err != nil {
 		return nil, err
 	}
-	if cfg.RateLimit.IPWindow, err = getenvDuration(EnvRateLimitIPWindow, 24*time.Hour); err != nil {
+	if cfg.RateLimit.IPWindow, err = getenvPositiveDuration(EnvRateLimitIPWindow, 24*time.Hour); err != nil {
 		return nil, err
 	}
 	if cfg.AdminUI.Enabled, err = getenvBool(EnvAdminUIEnabled, true); err != nil {
@@ -374,6 +400,15 @@ func LoadServerConfigFromEnv() (*ServerConfig, error) {
 	return cfg, nil
 }
 
+// isLocalRelay reports whether host is this machine, or a name without a dot:
+// the name of a container on the same Docker network.
+func isLocalRelay(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return !strings.Contains(strings.TrimSuffix(host, "."), ".")
+}
+
 func getenv(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
 		return v
@@ -407,6 +442,9 @@ func getenvInt(key string, fallback int) (int, error) {
 
 func getenvInt32(key string, fallback int32) (int32, error) {
 	n, err := getenvInt(key, int(fallback))
+	if err == nil && (n < math.MinInt32 || n > math.MaxInt32) {
+		return 0, fmt.Errorf("%s: %d is out of range", key, n)
+	}
 	return int32(n), err
 }
 
@@ -419,7 +457,20 @@ func getenvDuration(key string, fallback time.Duration) (Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%s: invalid duration %q: %w", key, v, err)
 	}
+	if d < 0 {
+		return 0, fmt.Errorf("%s: %q must not be negative", key, v)
+	}
 	return Duration(d), nil
+}
+
+// getenvPositiveDuration is for durations that make no sense at zero, such as
+// a timeout that would always have passed.
+func getenvPositiveDuration(key string, fallback time.Duration) (Duration, error) {
+	d, err := getenvDuration(key, fallback)
+	if err == nil && d == 0 {
+		return 0, fmt.Errorf("%s must be more than zero", key)
+	}
+	return d, err
 }
 
 func getenvCSV(key string) []string {

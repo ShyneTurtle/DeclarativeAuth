@@ -2,7 +2,10 @@
 // and their resolved (flattened) group membership.
 package identity
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Group is a declared group, optionally itself a member of parent groups.
 type Group struct {
@@ -106,6 +109,8 @@ type OIDCClient struct {
 	// ClientSecret must be set.
 	Public       bool
 	ClientSecret string
+	// Scopes are the non-standard scopes the client may be granted.
+	Scopes []string
 }
 
 // Snapshot is an immutable, fully-resolved view of the declarative identity
@@ -144,6 +149,8 @@ type Snapshot struct {
 	CustomAttributeConflicts []string
 	LoadedAt                 time.Time
 	SourceHash               string
+	// PasswordHashFiles are the files users' password hashes were read from.
+	PasswordHashFiles []string
 }
 
 // IsMemberOf reports whether username is (transitively) a member of group.
@@ -154,6 +161,14 @@ func (s *Snapshot) IsMemberOf(username, group string) bool {
 		}
 	}
 	return false
+}
+
+// ActiveUser returns the declared user, provided their account is enabled. It
+// is what decides whether anything issued earlier -- a session, a token, a
+// pending sign-in -- still works.
+func (s *Snapshot) ActiveUser(username string) (User, bool) {
+	u, ok := s.Users[username]
+	return u, ok && u.Enabled
 }
 
 // MFARequiredByDeclaration reports whether username is required to
@@ -178,8 +193,11 @@ func (s *Snapshot) MFARequiredByDeclaration(username string) bool {
 // scan; the identity set is small and this only runs on the reset/setup
 // email-lookup path, not the login hot path).
 func (s *Snapshot) UsernameForEmail(email string) (string, bool) {
+	if email == "" {
+		return "", false // not every account has one
+	}
 	for username, u := range s.Users {
-		if u.Email == email {
+		if strings.EqualFold(u.Email, email) {
 			return username, true
 		}
 	}
