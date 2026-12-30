@@ -204,7 +204,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			startTLSAvailable := s.TLSConfig != nil && !isTLS
 			s.Handler.handleSearch(w, isTLS, remoteIP, bindUsername, messageID, op, controls, startTLSAvailable)
 		case ldap.ApplicationExtendedRequest:
-			upgraded, ok := s.Handler.handleExtended(conn, s.TLSConfig, messageID, op)
+			upgraded, ok := s.Handler.handleExtended(conn, s.TLSConfig, bindUsername, messageID, op)
 			if !ok {
 				return // handshake failed after a success response already went out; connection is unusable
 			}
@@ -214,14 +214,14 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				// established before the channel was encrypted.
 				bindUsername = ""
 			}
+		case ldap.ApplicationCompareRequest:
+			s.Handler.handleCompare(w, isTLS, bindUsername, messageID, op)
 		case ldap.ApplicationAbandonRequest:
 			// RFC 4511 §4.11: no response is ever sent for Abandon.
 		case ldap.ApplicationAddRequest, ldap.ApplicationModifyRequest, ldap.ApplicationDelRequest,
-			ldap.ApplicationModifyDNRequest, ldap.ApplicationCompareRequest:
+			ldap.ApplicationModifyDNRequest:
 			// Identity is read-only via LDAP -- a clean per-operation
-			// rejection, not a dropped connection: a client issuing e.g. a
-			// Compare is making a legitimate request this server simply
-			// doesn't implement, not committing a protocol violation.
+			// rejection, not a dropped connection.
 			tag, _ := responseTag(op.Tag)
 			writeResult(w, messageID, tag, ldap.LDAPResultUnwillingToPerform, "", "identity is read-only via LDAP")
 		default:

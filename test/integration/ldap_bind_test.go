@@ -280,7 +280,7 @@ func TestLDAP_Search_RootDSE_NoBindRequired(t *testing.T) {
 	if got := res.Entries[0].GetAttributeValues("namingContexts"); len(got) != 1 || got[0] != "dc=example,dc=com" {
 		t.Fatalf("expected namingContexts [dc=example,dc=com], got %v", got)
 	}
-	if got := res.Entries[0].GetAttributeValues("supportedExtension"); len(got) != 1 || got[0] != "1.3.6.1.4.1.1466.20037" {
+	if got := res.Entries[0].GetAttributeValues("supportedExtension"); len(got) != 2 || got[1] != "1.3.6.1.4.1.1466.20037" {
 		t.Fatalf("expected supportedExtension to advertise StartTLS, got %v", got)
 	}
 }
@@ -335,9 +335,9 @@ func TestLDAP_UnsupportedOp_DoesNotDisconnectConnection(t *testing.T) {
 	}
 	defer l.Close()
 
-	_, err = l.Compare("uid=jsmith,ou=users,dc=example,dc=com", "uid", "jsmith")
+	err = l.Del(goldap.NewDelRequest("uid=jsmith,ou=users,dc=example,dc=com", nil))
 	if err == nil {
-		t.Fatal("expected Compare to be rejected -- identity is read-only via LDAP")
+		t.Fatal("expected Delete to be rejected -- identity is read-only via LDAP")
 	}
 	if !goldap.IsErrorWithCode(err, goldap.LDAPResultUnwillingToPerform) {
 		t.Fatalf("expected unwillingToPerform, got %v", err)
@@ -347,6 +347,9 @@ func TestLDAP_UnsupportedOp_DoesNotDisconnectConnection(t *testing.T) {
 	// operation is a clean per-request rejection, not a dropped session.
 	if err := l.Bind("uid=jsmith,ou=users,dc=example,dc=com", "Secret123!"); err != nil {
 		t.Fatalf("expected connection to remain usable after an unsupported op, got %v", err)
+	}
+	if who, err := l.WhoAmI(nil); err != nil || who.AuthzID != "dn:uid=jsmith,ou=users,dc=example,dc=com" {
+		t.Fatalf("who am I: %+v %v", who, err)
 	}
 }
 

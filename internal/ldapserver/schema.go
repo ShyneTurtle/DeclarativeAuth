@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"declarativeauth/internal/identity"
+
+	"github.com/google/uuid"
 )
 
 // Attribute is a single LDAP attribute with its (possibly multi-valued) values.
@@ -18,6 +20,9 @@ type Attribute struct {
 	// instead of, only building these attributes into the entry at all for
 	// a bind privileged via the samba-readers group in the first place.
 	Sensitive bool
+	// Operational attributes describe the entry rather than who it is about.
+	// They are only returned when named, or asked for with "+".
+	Operational bool
 }
 
 // oidStartTLS is the LDAPOID for the StartTLS extended operation (RFC 4511
@@ -28,6 +33,16 @@ const oidStartTLS = "1.3.6.1.4.1.1466.20037"
 // (RFC 2696), advertised in RootDSE's supportedControl and used by
 // search.go to page large result sets.
 const oidPagedResults = "1.2.840.113556.1.4.319"
+
+// oidWhoAmI is the "Who am I?" extended operation (RFC 4532).
+const oidWhoAmI = "1.3.6.1.4.1.4203.1.11.3"
+
+// Features advertised in RootDSE: "+" for all operational attributes
+// (RFC 3673), and the always true (&) and always false (|) filters (RFC 4526).
+const (
+	oidFeatureAllOperational = "1.3.6.1.4.1.4203.1.5.1"
+	oidFeatureTrueFalse      = "1.3.6.1.4.1.4203.1.5.3"
+)
 
 // SubschemaDN is the fixed DN of the subschema subentry advertised by
 // RootDSE's subschemaSubentry attribute.
@@ -115,7 +130,8 @@ func UserEntry(baseDN string, u identity.User, flattenedGroups []string, samba *
 	for i, g := range flattenedGroups {
 		memberOf[i] = GroupDN(baseDN, g)
 	}
-	objectClasses := []string{"declarativeAuthUser", "inetOrgPerson"}
+	// Superclasses are listed too: applications filter on any of them.
+	objectClasses := []string{"top", "person", "organizationalPerson", "inetOrgPerson", "declarativeAuthUser"}
 	if samba != nil {
 		objectClasses = append(objectClasses, "sambaSamAccount")
 		if samba.UIDNumber != "" {
@@ -130,9 +146,14 @@ func UserEntry(baseDN string, u identity.User, flattenedGroups []string, samba *
 		{Name: "uid", Values: []string{u.Username}},
 		{Name: "cn", Values: []string{u.DisplayNameOrDefault()}},
 		{Name: "givenName", Values: nonEmpty(u.FirstName)},
-		{Name: "sn", Values: nonEmpty(u.Name)},
+		{Name: "sn", Values: []string{surname(u)}},
+		{Name: "displayName", Values: []string{u.DisplayNameOrDefault()}},
 		{Name: "mail", Values: nonEmpty(u.Email)},
 		{Name: "memberOf", Values: memberOf},
+	}
+	if !u.Enabled {
+		// The name 389 Directory Server and FreeIPA use for it.
+		attrs = append(attrs, Attribute{Name: "nsAccountLock", Values: []string{"TRUE"}, Operational: true})
 	}
 	if samba != nil {
 		attrs = append(attrs,
@@ -162,6 +183,48 @@ func UserEntry(baseDN string, u identity.User, flattenedGroups []string, samba *
 		}
 	}
 	attrs = append(attrs, customAttributesToAttrs(custom)...)
+	return attrs
+}
+
+// surname is mandatory for a person, and some applications skip those without
+// one. When only a full name is declared, it is that name's last word.
+func surname(u identity.User) string {
+	if u.Name != "" {
+		return u.Name
+	}
+	words := strings.Fields(u.DisplayNameOrDefault())
+	if len(words) == 0 {
+		return u.Username
+	}
+	return words[len(words)-1]
+}
+
+// entryUUIDNamespace makes our entryUUIDs differ from anyone else's.
+var entryUUIDNamespace = uuid.MustParse("5b0d6f0e-7c55-4f0c-9d0b-0b8f5b0e6a51")
+
+// withOperationalAttrs adds to an entry's attributes those that don't depend on
+// what it is. One declared as a custom attribute takes precedence.
+func withOperationalAttrs(baseDN string, e entry) []Attribute {
+	// Derived from the name, which is what identifies a user or group here. The
+	// base DN is left out, so that changing it doesn't make applications
+	// mistake everyone for new users.
+	relative := strings.TrimSuffix(strings.TrimSuffix(e.dn, baseDN), ",")
+	container := "FALSE"
+	if relative == "" || strings.HasPrefix(relative, "ou=") {
+		container = "TRUE"
+	}
+	attrs := e.attrs
+	for _, a := range []Attribute{
+		{Name: "entryUUID", Values: []string{uuid.NewSHA1(entryUUIDNamespace, []byte(relative)).String()}},
+		{Name: "entryDN", Values: []string{e.dn}},
+		{Name: "hasSubordinates", Values: []string{container}},
+		{Name: "subschemaSubentry", Values: []string{SubschemaDN}},
+	} {
+		if len(attrValues(e.attrs, a.Name)) == 0 {
+			a.Operational = true
+			attrs = append(attrs, a)
+		}
+	}
 	return attrs
 }
 
@@ -228,7 +291,7 @@ func GroupEntry(baseDN string, g identity.Group, flattenedMembers []string, samb
 	for i, username := range flattenedMembers {
 		members[i] = UserDN(baseDN, username)
 	}
-	objectClasses := []string{"groupOfNames"}
+	objectClasses := []string{"top", "groupOfNames"}
 	if samba != nil {
 		objectClasses = append(objectClasses, "posixGroup", "sambaGroupMapping")
 	}
@@ -305,12 +368,14 @@ func RootDSEEntry(baseDN string, startTLSAvailable bool) []Attribute {
 		{Name: "supportedLDAPVersion", Values: []string{"3"}},
 		{Name: "subschemaSubentry", Values: []string{SubschemaDN}},
 		{Name: "supportedControl", Values: []string{oidPagedResults}},
+		{Name: "supportedFeatures", Values: []string{oidFeatureAllOperational, oidFeatureTrueFalse}},
 		{Name: "vendorName", Values: []string{"DeclarativeAuth"}},
 	}
+	extensions := []string{oidWhoAmI}
 	if startTLSAvailable {
-		attrs = append(attrs, Attribute{Name: "supportedExtension", Values: []string{oidStartTLS}})
+		extensions = append(extensions, oidStartTLS)
 	}
-	return attrs
+	return append(attrs, Attribute{Name: "supportedExtension", Values: extensions})
 }
 
 // SubschemaEntry renders the subschema subentry at SubschemaDN: minimal
@@ -326,7 +391,7 @@ func SubschemaEntry() []Attribute {
 			`( 2.5.6.0 NAME 'top' ABSTRACT MUST objectClass )`,
 			`( 2.5.6.6 NAME 'person' SUP top STRUCTURAL MUST ( sn $ cn ) MAY ( description ) )`,
 			`( 2.5.6.7 NAME 'organizationalPerson' SUP person STRUCTURAL )`,
-			`( 2.16.840.1.113730.3.2.2 NAME 'inetOrgPerson' SUP organizationalPerson STRUCTURAL MAY ( uid $ mail $ givenName ) )`,
+			`( 2.16.840.1.113730.3.2.2 NAME 'inetOrgPerson' SUP organizationalPerson STRUCTURAL MAY ( uid $ mail $ givenName $ displayName ) )`,
 			`( 2.5.6.9 NAME 'groupOfNames' SUP top STRUCTURAL MUST ( member $ cn ) MAY description )`,
 			`( 2.5.6.5 NAME 'organizationalUnit' SUP top STRUCTURAL MUST ou )`,
 			`( 0.9.2342.19200300.100.4.13 NAME 'domain' SUP top STRUCTURAL MUST dc MAY o )`,
@@ -349,6 +414,11 @@ func SubschemaEntry() []Attribute {
 			`( 1.3.6.1.4.1.1466.101.120.111 NAME 'extensibleObject' SUP top AUXILIARY )`,
 		}},
 		{Name: "attributeTypes", Values: []string{
+			`( 1.3.6.1.1.16.4 NAME 'entryUUID' EQUALITY UUIDMatch SYNTAX 1.3.6.1.1.16.1 SINGLE-VALUE NO-USER-MODIFICATION USAGE directoryOperation )`,
+			`( 1.3.6.1.1.20 NAME 'entryDN' EQUALITY distinguishedNameMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.12 SINGLE-VALUE NO-USER-MODIFICATION USAGE directoryOperation )`,
+			`( 2.5.18.9 NAME 'hasSubordinates' EQUALITY booleanMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.7 SINGLE-VALUE NO-USER-MODIFICATION USAGE directoryOperation )`,
+			`( 2.5.18.10 NAME 'subschemaSubentry' EQUALITY distinguishedNameMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.12 SINGLE-VALUE NO-USER-MODIFICATION USAGE directoryOperation )`,
+			`( 2.16.840.1.113730.3.1.610 NAME 'nsAccountLock' EQUALITY caseIgnoreMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.15 SINGLE-VALUE NO-USER-MODIFICATION USAGE directoryOperation )`,
 			`( 2.5.4.0 NAME 'objectClass' EQUALITY objectIdentifierMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.38 )`,
 			`( 0.9.2342.19200300.100.1.1 NAME 'uid' EQUALITY caseIgnoreMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.15 )`,
 			`( 2.5.4.3 NAME 'cn' EQUALITY caseIgnoreMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.15 )`,

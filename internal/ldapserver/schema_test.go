@@ -21,8 +21,8 @@ func TestGroupEntry_MemberAttribute(t *testing.T) {
 	}
 
 	objectClass := attrValues(attrs, "objectClass")
-	if len(objectClass) != 1 || objectClass[0] != "groupOfNames" {
-		t.Fatalf("expected objectClass [groupOfNames], got %v", objectClass)
+	if len(objectClass) != 2 || objectClass[1] != "groupOfNames" {
+		t.Fatalf("expected objectClass [top groupOfNames], got %v", objectClass)
 	}
 }
 
@@ -130,13 +130,13 @@ func TestUserEntry_PosixAccountOnlyWhenUIDNumberSet(t *testing.T) {
 
 func TestRootDSEEntry_AdvertisesStartTLSOnlyWhenAvailable(t *testing.T) {
 	withTLS := RootDSEEntry("dc=example,dc=com", true)
-	if got := attrValues(withTLS, "supportedExtension"); len(got) != 1 || got[0] != oidStartTLS {
+	if got := attrValues(withTLS, "supportedExtension"); len(got) != 2 || got[1] != oidStartTLS {
 		t.Fatalf("expected supportedExtension to advertise StartTLS, got %v", got)
 	}
 
 	withoutTLS := RootDSEEntry("dc=example,dc=com", false)
-	if got := attrValues(withoutTLS, "supportedExtension"); len(got) != 0 {
-		t.Fatalf("expected no supportedExtension when StartTLS unavailable, got %v", got)
+	if got := attrValues(withoutTLS, "supportedExtension"); len(got) != 1 || got[0] != oidWhoAmI {
+		t.Fatalf("expected StartTLS not to be advertised when unavailable, got %v", got)
 	}
 
 	if got := attrValues(withTLS, "namingContexts"); len(got) != 1 || got[0] != "dc=example,dc=com" {

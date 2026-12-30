@@ -1,5 +1,5 @@
-// Package ldapserver is a minimal LDAPv3 server exposing Bind and Search
-// only (identity is read-only and declarative; no Add/Modify/Delete). It
+// Package ldapserver is a minimal LDAPv3 server exposing Bind, Search
+// and Compare (identity is read-only and declarative; no Add/Modify/Delete). It
 // presents users' flattened group membership so downstream LDAP filters
 // don't need to understand nested groups.
 package ldapserver

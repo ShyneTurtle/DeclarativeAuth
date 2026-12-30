@@ -10,8 +10,8 @@ import (
 	"github.com/go-ldap/ldap/v3"
 )
 
-// handleExtended processes an ExtendedRequest (RFC 4511 §4.12). StartTLS is
-// the only supported extended operation; anything else gets a clean
+// handleExtended processes an ExtendedRequest (RFC 4511 §4.12). StartTLS
+// and "Who am I?" are supported; anything else gets a clean
 // protocolError response, same connection kept alive -- an unrecognized
 // extended operation is routine (clients probe for optional capabilities),
 // not a reason to drop the session.
@@ -26,7 +26,7 @@ import (
 // material could be resolved); a connection that's already TLS (the secure
 // listener) always rejects StartTLS regardless of tlsConfig, since layering
 // TLS-within-TLS is nonsensical here.
-func (h *Handler) handleExtended(conn net.Conn, tlsConfig *tls.Config, messageID int64, op *ber.Packet) (upgraded net.Conn, ok bool) {
+func (h *Handler) handleExtended(conn net.Conn, tlsConfig *tls.Config, boundUser string, messageID int64, op *ber.Packet) (upgraded net.Conn, ok bool) {
 	w := timedWriter{conn}
 	if len(op.Children) < 1 {
 		writeExtendedResponse(w, messageID, ldap.LDAPResultProtocolError, "malformed extended request", "")
@@ -37,6 +37,15 @@ func (h *Handler) handleExtended(conn net.Conn, tlsConfig *tls.Config, messageID
 	// fields -- so it doesn't auto-decode into .Value; read the raw bytes
 	// the same way bind.go reads the bind password.
 	oid := op.Children[0].Data.String()
+	if oid == oidWhoAmI {
+		authzID := "" // anonymous
+		if _, active := h.Snapshot().ActiveUser(boundUser); active {
+			authzID = "dn:" + UserDN(h.Config.BaseDN, boundUser)
+		}
+		p := newLDAPResultPacket(ldap.ApplicationExtendedResponse, ldap.LDAPResultSuccess, "", "")
+		p.AppendChild(ber.NewString(ber.ClassContext, ber.TypePrimitive, 11, authzID, "responseValue"))
+		return nil, writeMessage(w, messageID, p) == nil
+	}
 	if oid != oidStartTLS {
 		writeExtendedResponse(w, messageID, ldap.LDAPResultProtocolError, "unsupported extended operation", "")
 		return nil, true

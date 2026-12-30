@@ -2,6 +2,7 @@ package ldapserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -47,6 +48,7 @@ type entry struct {
 // (RFC 4511 §4.5.1).
 type attrSelection struct {
 	all   bool            // "*", or the list was empty -- the default
+	oper  bool            // "+" (RFC 3673) -- the operational ones
 	none  bool            // "1.1" -- explicitly no attributes
 	names map[string]bool // named one by one, possibly along with "*"
 }
@@ -83,6 +85,8 @@ func parseAttrSelection(p *ber.Packet) attrSelection {
 		switch name {
 		case "", "*":
 			sel.all = true
+		case "+":
+			sel.oper = true
 		case "1.1":
 			sel.none = true
 		default:
@@ -90,13 +94,12 @@ func parseAttrSelection(p *ber.Packet) attrSelection {
 		}
 	}
 	// "1.1" only means something on its own (RFC 4511 §4.5.1.8).
-	sel.none = sel.none && !sel.all && len(sel.names) == 0
+	sel.none = sel.none && !sel.all && !sel.oper && len(sel.names) == 0
 	return sel
 }
 
 // handleSearch processes a SearchRequest against the current snapshot,
-// supporting equality/AND/OR/present filters over user and group entries
-// under baseDN, plus RootDSE/subschema discovery entries, requested-
+// over user and group entries under baseDN, plus RootDSE/subschema discovery entries, requested-
 // attribute selection, typesOnly, and simple paged results (RFC 2696).
 func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser string, messageID int64, op *ber.Packet, controls []requestControl, startTLSAvailable bool) {
 	if h.OnSearch != nil {
@@ -119,69 +122,42 @@ func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser stri
 	// discovery flow for no confidentiality benefit (it exposes server
 	// capabilities, not identity data).
 	isRootDSEProbe := baseObject == "" && int(scope) == scopeBaseObject
-	if h.Config.RequireTLS && !isTLS && !isRootDSEProbe {
-		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultConfidentialityRequired, "", "TLS required: use the secure listener or StartTLS")
-		return
-	}
 	snap := h.Snapshot()
-	// Checked on every search, not just when binding: applications keep their
-	// connections open for hours, well past the account being disabled.
-	if _, active := snap.ActiveUser(boundUser); !active {
-		boundUser = ""
-	}
-	if boundUser == "" && !h.Config.AllowAnonymousBind && !isRootDSEProbe {
-		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultInsufficientAccessRights, "", "bind required before search")
-		return
+	if !isRootDSEProbe {
+		var code int
+		var diagnostic string
+		if boundUser, code, diagnostic = h.authorizeRead(snap, isTLS, boundUser); code != ldap.LDAPResultSuccess {
+			writeResult(w, messageID, ldap.ApplicationSearchResultDone, code, "", diagnostic)
+			return
+		}
 	}
 
 	filter, err := parseFilter(filterPacket)
 	if err != nil {
-		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultUnavailableCriticalExtension, "", "unsupported filter")
+		code := ldap.LDAPResultProtocolError
+		if errors.Is(err, errUnsupportedFilter) {
+			code = ldap.LDAPResultInappropriateMatching
+		}
+		writeResult(w, messageID, ldap.ApplicationSearchResultDone, code, "", err.Error())
 		return
 	}
 
-	// Only a bind authenticated as a member of the configured
-	// samba-readers group -- never anonymous, never any other user -- ever
-	// sees sambaSamAccount/sambaGroupMapping/sambaDomain data. Fetched once
-	// per search (not once per matched entry) and passed down.
-	sc := sambaContext{privileged: h.Config.SambaReadersGroup != "" && boundUser != "" && snap.IsMemberOf(boundUser, h.Config.SambaReadersGroup)}
-	if sc.privileged && h.Credentials != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		sc.creds, err = h.Credentials.AllSambaCredentials(ctx)
-		cancel()
-		if err != nil {
-			if h.Logger != nil {
-				h.Logger.Error("fetching samba credentials failed", "component", "ldapserver", "error", err)
-			}
-			writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultOther, "", "internal error")
-			return
-		}
-	}
-	if sc.privileged && h.SambaGroups != nil {
-		groupNames := make([]string, 0, len(snap.Groups))
-		for name := range snap.Groups {
-			if name != SambaWellKnownGroupName { // its RID is fixed
-				groupNames = append(groupNames, name)
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		sc.groupRIDs, err = h.SambaGroups.EnsureRIDs(ctx, groupNames)
-		cancel()
-		if err != nil {
-			if h.Logger != nil {
-				h.Logger.Error("assigning samba group RIDs failed", "component", "ldapserver", "error", err)
-			}
-			writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultOther, "", "internal error")
-			return
-		}
+	sc, err := h.sambaContextFor(snap, boundUser)
+	if err != nil {
+		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultOther, "", "internal error")
+		return
 	}
 
 	entries := h.entriesFor(snap, baseObject, int(scope), startTLSAvailable, sc)
+	if len(entries) == 0 && len(h.entriesFor(snap, baseObject, scopeBaseObject, startTLSAvailable, sc)) == 0 {
+		writeResult(w, messageID, ldap.ApplicationSearchResultDone, ldap.LDAPResultNoSuchObject, "", "")
+		return
+	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].dn < entries[j].dn })
 
 	var matched []entry
 	for _, e := range entries {
-		if filter.matches(e.attrs) {
+		if filter.matches(e) {
 			matched = append(matched, e)
 		}
 	}
@@ -214,7 +190,70 @@ func (h *Handler) handleSearch(w io.Writer, isTLS bool, sourceIP, boundUser stri
 	writeMessageWithControls(w, messageID, newLDAPResultPacket(ldap.ApplicationSearchResultDone, resultCode, "", ""), respControls)
 }
 
+// authorizeRead decides whether a connection may read the directory. It returns
+// who does, empty if anonymous.
+func (h *Handler) authorizeRead(snap *identity.Snapshot, isTLS bool, boundUser string) (user string, code int, diagnostic string) {
+	if h.Config.RequireTLS && !isTLS {
+		return "", ldap.LDAPResultConfidentialityRequired, "TLS required: use the secure listener or StartTLS"
+	}
+	// Checked every time, not just when binding: applications keep their
+	// connections open for hours, well past the account being disabled.
+	if _, active := snap.ActiveUser(boundUser); !active {
+		boundUser = ""
+	}
+	if boundUser == "" && !h.Config.AllowAnonymousBind {
+		return "", ldap.LDAPResultInsufficientAccessRights, "bind required first"
+	}
+	return boundUser, ldap.LDAPResultSuccess, ""
+}
+
+// sambaContextFor loads what is needed to render Samba attributes, once per
+// request. Only a bind authenticated as a member of the configured
+// samba-readers group -- never anonymous, never any other user -- ever sees
+// sambaSamAccount/sambaGroupMapping/sambaDomain data.
+func (h *Handler) sambaContextFor(snap *identity.Snapshot, boundUser string) (sambaContext, error) {
+	if h.Config.SambaReadersGroup == "" || boundUser == "" || !snap.IsMemberOf(boundUser, h.Config.SambaReadersGroup) {
+		return sambaContext{}, nil
+	}
+	sc := sambaContext{privileged: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var err error
+	if h.Credentials != nil {
+		if sc.creds, err = h.Credentials.AllSambaCredentials(ctx); err != nil {
+			err = fmt.Errorf("fetching samba credentials: %w", err)
+		}
+	}
+	if err == nil && h.SambaGroups != nil {
+		groupNames := make([]string, 0, len(snap.Groups))
+		for name := range snap.Groups {
+			if name != SambaWellKnownGroupName { // its RID is fixed
+				groupNames = append(groupNames, name)
+			}
+		}
+		if sc.groupRIDs, err = h.SambaGroups.EnsureRIDs(ctx, groupNames); err != nil {
+			err = fmt.Errorf("assigning samba group RIDs: %w", err)
+		}
+	}
+	if err != nil && h.Logger != nil {
+		h.Logger.Error("reading samba data failed", "component", "ldapserver", "error", err)
+	}
+	return sc, err
+}
+
+// entriesFor returns the entries in scope of baseObject, none if it doesn't
+// exist.
 func (h *Handler) entriesFor(snap *identity.Snapshot, baseObject string, scope int, startTLSAvailable bool, sc sambaContext) []entry {
+	entries := h.plainEntriesFor(snap, baseObject, scope, startTLSAvailable, sc)
+	for i := range entries {
+		if !entries[i].forceAllAttrs {
+			entries[i].attrs = withOperationalAttrs(h.Config.BaseDN, entries[i])
+		}
+	}
+	return entries
+}
+
+func (h *Handler) plainEntriesFor(snap *identity.Snapshot, baseObject string, scope int, startTLSAvailable bool, sc sambaContext) []entry {
 	baseDN := h.Config.BaseDN
 
 	if baseObject == "" {
@@ -389,6 +428,10 @@ func buildSearchResultEntry(e entry, sel attrSelection, typesOnly bool) *ber.Pac
 		}
 		if a.Sensitive {
 			if !sel.includesExplicit(a.Name) {
+				continue
+			}
+		} else if a.Operational {
+			if !sel.oper && !sel.includesExplicit(a.Name) {
 				continue
 			}
 		} else if !e.forceAllAttrs && !sel.includes(a.Name) {

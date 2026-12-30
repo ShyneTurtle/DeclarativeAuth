@@ -285,10 +285,10 @@ func TestSearchControlsAndLimits(t *testing.T) {
 
 func TestPresenceIgnoresAttributesWithoutValues(t *testing.T) {
 	attrs := []Attribute{{Name: "member", Values: []string{}}, {Name: "cn", Values: []string{"x"}}}
-	if (&filterNode{kind: filterPresent, attr: "member"}).matches(attrs) {
+	if (presentFilter{"member"}).matches(entry{attrs: attrs}) {
 		t.Error("(member=*) matched a group without members")
 	}
-	if !(&filterNode{kind: filterPresent, attr: "cn"}).matches(attrs) {
+	if !(presentFilter{"cn"}).matches(entry{attrs: attrs}) {
 		t.Error("(cn=*) didn't match")
 	}
 }
