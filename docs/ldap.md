@@ -31,8 +31,9 @@ groups:
 (&(objectClass=person)(|(uid=%s)(mail=%s)))
 ```
 
-**To leave out disabled users** from a user list, add `(!(nsAccountLock=TRUE))`.
-They can't log in either way.
+**Disabled users** are hidden, both from user lists and from groups. Only
+[Samba](samba.md) still sees them, marked as disabled, to show who owns existing
+files. Some applications delete the data of users they no longer find.
 
 ## Attributes
 
@@ -57,7 +58,7 @@ returned when asked for by name, or with `+`:
 |---|---|
 | `entryUUID` | An ID computed from the username or group name. It changes if you rename them. |
 | `entryDN` | The entry's own DN |
-| `nsAccountLock` | `TRUE` for disabled users |
+| `nsAccountLock` | `TRUE` for disabled users, which only Samba can see |
 
 ## What is supported
 

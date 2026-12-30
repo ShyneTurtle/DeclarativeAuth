@@ -34,6 +34,22 @@ type sambaContext struct {
 	groupRIDs  map[string]int64
 }
 
+// lists reports whether u is shown. Disabled users aren't: applications may
+// trust whoever they find, without ever checking a password. Samba is told
+// that they are disabled, and still needs them to name the owners of files.
+func (sc sambaContext) lists(u identity.User) bool { return u.Enabled || sc.privileged }
+
+// members is who group is shown to have in it.
+func (sc sambaContext) members(snap *identity.Snapshot, group string) []string {
+	var listed []string
+	for _, name := range snap.FlattenedMembers[group] {
+		if sc.lists(snap.Users[name]) {
+			listed = append(listed, name)
+		}
+	}
+	return listed
+}
+
 type entry struct {
 	dn    string
 	attrs []Attribute
@@ -291,7 +307,7 @@ func (h *Handler) plainEntriesFor(snap *identity.Snapshot, baseObject string, sc
 		if scope == scopeSingleLevel {
 			return nil // a user entry is a leaf: no children
 		}
-		if u, exists := snap.Users[username]; exists {
+		if u, exists := snap.Users[username]; exists && sc.lists(u) {
 			samba := h.sambaAttrsFor(username, u, sc)
 			return []entry{{dn: UserDN(baseDN, username), attrs: UserEntry(baseDN, u, snap.FlattenedMemberOf[username], samba, snap.ResolvedUserAttributes[username])}}
 		}
@@ -303,7 +319,7 @@ func (h *Handler) plainEntriesFor(snap *identity.Snapshot, baseObject string, sc
 		}
 		if g, exists := snap.Groups[name]; exists {
 			samba := h.sambaGroupAttrsFor(name, sc)
-			return []entry{{dn: GroupDN(baseDN, name), attrs: GroupEntry(baseDN, g, snap.FlattenedMembers[name], samba, snap.ResolvedGroupAttributes[name])}}
+			return []entry{{dn: GroupDN(baseDN, name), attrs: GroupEntry(baseDN, g, sc.members(snap, name), samba, snap.ResolvedGroupAttributes[name])}}
 		}
 		// "Domain Users" isn't a declared group -- see SambaWellKnownGroupName --
 		// so it only resolves here, never via snap.Groups, and only for a
@@ -355,6 +371,9 @@ func (h *Handler) usersSubtree(snap *identity.Snapshot, scope int, sc sambaConte
 		return entries
 	}
 	for username, u := range snap.Users {
+		if !sc.lists(u) {
+			continue
+		}
 		samba := h.sambaAttrsFor(username, u, sc)
 		entries = append(entries, entry{dn: UserDN(baseDN, username), attrs: UserEntry(baseDN, u, snap.FlattenedMemberOf[username], samba, snap.ResolvedUserAttributes[username])})
 	}
@@ -405,7 +424,7 @@ func (h *Handler) groupsSubtree(snap *identity.Snapshot, scope int, sc sambaCont
 	}
 	for name, g := range snap.Groups {
 		samba := h.sambaGroupAttrsFor(name, sc)
-		entries = append(entries, entry{dn: GroupDN(baseDN, name), attrs: GroupEntry(baseDN, g, snap.FlattenedMembers[name], samba, snap.ResolvedGroupAttributes[name])})
+		entries = append(entries, entry{dn: GroupDN(baseDN, name), attrs: GroupEntry(baseDN, g, sc.members(snap, name), samba, snap.ResolvedGroupAttributes[name])})
 	}
 	if sc.privileged {
 		if _, declared := snap.Groups[SambaWellKnownGroupName]; !declared {

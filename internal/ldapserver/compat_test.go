@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"declarativeauth/internal/identity"
+	"declarativeauth/internal/store"
 
 	ber "github.com/go-asn1-ber/asn1-ber"
 	"github.com/go-ldap/ldap/v3"
@@ -50,22 +51,22 @@ func TestFilters(t *testing.T) {
 	const backend = "cn=backend,ou=groups,dc=example,dc=com"
 	for filter, want := range map[string]string{
 		"(uid=JANE)":                 "jane",
-		"(!(uid=jane))":              "bob old",
+		"(!(uid=jane))":              "bob",
 		"(cn=jane*)":                 "jane",
 		"(cn=*smith)":                "jane",
 		"(cn=*AN*)":                  "bob jane",
 		"(cn=b*an*ke)":               "bob",
 		"(cn=b*zz*ke)":               "",
 		"(cn=jane smith*smith)":      "", // the parts must not overlap
-		"(mail=*)":                   "jane old",
+		"(mail=*)":                   "jane",
 		"(!(mail=*))":                "bob",
 		"(cn~=jane smith)":           "jane",
 		"(level>=10)":                "jane", // as numbers: "9" comes after "10" alphabetically
 		"(level<=9)":                 "bob",
-		"(uid>=jane)":                "jane old",
-		"(&)":                        "bob jane old",
+		"(uid>=jane)":                "jane",
+		"(&)":                        "bob jane",
 		"(|)":                        "",
-		"(objectClass=person)":       "bob jane old",
+		"(objectClass=person)":       "bob jane",
 		"(sn=dyke)":                  "bob",
 		"(displayName=jane smith)":   "jane",
 		"(!(nsAccountLock=TRUE))":    "bob jane",
@@ -76,10 +77,10 @@ func TestFilters(t *testing.T) {
 		"(flags:1.2.840.113556.1.4.803:=1)":                    "",
 		"(flags:1.2.840.113556.1.4.804:=3)":                    "jane",
 		// Active Directory's "not disabled".
-		"(&(objectClass=person)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))": "bob jane old",
+		"(&(objectClass=person)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))": "bob jane",
 		"(uid:caseExactMatch:=JANE)": "",
 		"(:caseIgnoreMatch:=JANE)":   "jane",
-		"(ou:dn:=users)":             "bob jane old",
+		"(ou:dn:=users)":             "bob jane",
 		"(ou:dn:=groups)":            "",
 	} {
 		var got []string
@@ -94,6 +95,49 @@ func TestFilters(t *testing.T) {
 	_, err := c.Search(ldap.NewSearchRequest("dc=example,dc=com", ldap.ScopeWholeSubtree, 0, 0, 0, false, "(uid:1.2.3.4:=jane)", nil, nil))
 	if !ldap.IsErrorWithCode(err, ldap.LDAPResultInappropriateMatching) {
 		t.Errorf("unknown matching rule: %v", err)
+	}
+}
+
+func TestDisabledUsersAreHidden(t *testing.T) {
+	c := compatClient(t)
+	const old, group = "uid=old,ou=users,dc=example,dc=com", "cn=engineering,ou=groups,dc=example,dc=com"
+	if _, err := c.Search(ldap.NewSearchRequest(old, ldap.ScopeBaseObject, 0, 0, 0, false, "(objectClass=*)", nil, nil)); !ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
+		t.Errorf("reading the entry: %v", err)
+	}
+	if _, err := c.Compare(old, "uid", "old"); !ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
+		t.Errorf("comparing with the entry: %v", err)
+	}
+	for _, base := range []string{"dc=example,dc=com", "ou=groups,dc=example,dc=com", group} {
+		found := search(t, c, base, ldap.ScopeWholeSubtree, "(cn=engineering)", "member")
+		if len(found) != 1 || len(found[0].GetAttributeValues("member")) != 2 || slices.Contains(found[0].GetAttributeValues("member"), old) {
+			t.Errorf("members of the group, searching %s: %v", base, found)
+		}
+	}
+	if found := search(t, c, "dc=example,dc=com", ldap.ScopeWholeSubtree, "(|(uid=old)(member="+old+"))"); len(found) != 0 {
+		t.Errorf("found %v", found)
+	}
+}
+
+func TestSambaSeesDisabledUsers(t *testing.T) {
+	h, snap := testSambaHandler(), testSnapshotWithSambaReader()
+	snap.Users["old"] = identity.User{Username: "old"}
+	snap.FlattenedMembers["samba-readers"] = []string{"jsmith", "old"}
+	const old = "uid=old,ou=users,dc=example,dc=com"
+	sc := sambaContext{privileged: true, creds: map[string]store.SambaCredential{"old": {RID: 1001}}}
+	entries := h.entriesFor(snap, "ou=users,dc=example,dc=com", scopeSingleLevel, true, sc)
+	i := slices.IndexFunc(entries, func(e entry) bool { return e.dn == old })
+	if i < 0 {
+		t.Fatal("not listed")
+	}
+	if got := attrValues(entries[i].attrs, "sambaAcctFlags"); len(got) != 1 || got[0] != sambaAcctFlags(false) {
+		t.Errorf("sambaAcctFlags: %v", got)
+	}
+	if got := attrValues(entries[i].attrs, "nsAccountLock"); len(got) != 1 || got[0] != "TRUE" {
+		t.Errorf("nsAccountLock: %v", got)
+	}
+	group := h.entriesFor(snap, "cn=samba-readers,ou=groups,dc=example,dc=com", scopeBaseObject, true, sc)[0]
+	if got := attrValues(group.attrs, "member"); !slices.Contains(got, old) {
+		t.Errorf("member: %v", got)
 	}
 }
 

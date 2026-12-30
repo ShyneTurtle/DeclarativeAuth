@@ -33,7 +33,7 @@ users:
 | `email` | Needed for password resets and emailed login codes. |
 | `firstName`, `name` | First and last name. |
 | `displayName` | Full name, if "firstName name" isn't right. |
-| `enabled` | `false` blocks the account without deleting it. |
+| `enabled` | `false` blocks the account without deleting it, and hides it from [LDAP](ldap.md). |
 | `memberOfGroups` | Groups the user is directly in. |
 | `mfaEnabled` | `true` requires a second factor at login. |
 | `passwordHash`, `passwordHashFile` | See [service accounts](#service-accounts). |

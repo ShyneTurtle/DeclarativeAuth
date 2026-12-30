@@ -86,7 +86,7 @@ users:
   - username: contractor1
     email: contractor1@example.com
     displayName: "Temp Contractor"
-    enabled: false          # Disabled: the account and its group memberships stay declared, but login is refused.
+    enabled: false          # Disabled: the account and its group memberships stay declared, but login is refused and LDAP hides it.
     memberOfGroups:
       - platform-team
 

@@ -142,14 +142,12 @@ func TestLDAP_Search_FlattenedMemberOf_Diamond(t *testing.T) {
 		t.Fatalf("bind: %v", err)
 	}
 
-	// contractor1 (disabled) is also transitively in engineering via
-	// platform-team, so both users are expected to match this filter --
-	// LDAP search intentionally does not consider the enabled flag (only
-	// bind does); narrow to jsmith specifically via AND.
+	// contractor1 is also transitively in engineering, via platform-team, but
+	// disabled, so only jsmith is found.
 	req := goldap.NewSearchRequest(
 		"ou=users,dc=example,dc=com",
 		goldap.ScopeWholeSubtree, goldap.NeverDerefAliases, 0, 0, false,
-		"(&(uid=jsmith)(memberOf=cn=engineering,ou=groups,dc=example,dc=com))",
+		"(memberOf=cn=engineering,ou=groups,dc=example,dc=com)",
 		[]string{"uid", "memberOf"},
 		nil,
 	)
@@ -297,8 +295,8 @@ func TestLDAP_Search_GroupMemberAttribute(t *testing.T) {
 	}
 
 	// jsmith is a direct+diamond member of engineering (via backend-team
-	// and oncall); contractor1 (disabled, but LDAP search doesn't consider
-	// enabled) is a member via platform-team.
+	// and oncall); contractor1, a member via platform-team, is disabled and so
+	// left out.
 	req := goldap.NewSearchRequest(
 		"cn=engineering,ou=groups,dc=example,dc=com",
 		goldap.ScopeBaseObject, goldap.NeverDerefAliases, 0, 0, false,
@@ -314,7 +312,6 @@ func TestLDAP_Search_GroupMemberAttribute(t *testing.T) {
 	member := res.Entries[0].GetAttributeValues("member")
 	sort.Strings(member)
 	want := []string{
-		"uid=contractor1,ou=users,dc=example,dc=com",
 		"uid=jsmith,ou=users,dc=example,dc=com",
 	}
 	if len(member) != len(want) {

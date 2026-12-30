@@ -12,7 +12,7 @@ import (
 
 func testSnapshot() *identity.Snapshot {
 	users := map[string]identity.User{
-		"jsmith": {Username: "jsmith", Email: "jsmith@example.com"},
+		"jsmith": {Username: "jsmith", Email: "jsmith@example.com", Enabled: true},
 	}
 	groups := map[string]identity.Group{
 		"engineering": {Name: "engineering"},
