@@ -11,6 +11,13 @@ import (
 	"time"
 )
 
+const (
+	selfSignedLifetime = 365 * 24 * time.Hour
+	// A process may well run longer than that, so a new certificate replaces
+	// it some time before it expires, see Source.GetCertificate.
+	selfSignedRenewal = 30 * 24 * time.Hour
+)
+
 // generateSelfSigned creates an ephemeral self-signed certificate, purely
 // for local dev/docker-compose convenience. Never used when certFile/keyFile
 // are configured (Kubernetes manifests always set them explicitly).
@@ -27,7 +34,7 @@ func generateSelfSigned() (*tls.Certificate, error) {
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "declarativeauth-selfsigned"},
 		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
+		NotAfter:     time.Now().Add(selfSignedLifetime),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IsCA:         true,
@@ -37,8 +44,13 @@ func generateSelfSigned() (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
 	return &tls.Certificate{
 		Certificate: [][]byte{der},
 		PrivateKey:  key,
+		Leaf:        leaf,
 	}, nil
 }

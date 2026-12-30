@@ -1,18 +1,23 @@
 // Package tls loads and hot-rotates the certificate used to terminate
 // HTTPS and LDAPS, with a self-signed dev fallback. Both listeners share one
-// certificate pair by default (Section 9b of the project plan).
+// certificate pair by default.
 package tls
 
 import (
 	"crypto/tls"
 	"fmt"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Source serves the current certificate via GetCertificate, so rotation
 // (Watcher) never requires rebuilding a listener's tls.Config.
 type Source struct {
 	cert atomic.Pointer[tls.Certificate]
+
+	selfSigned bool
+	renewing   sync.Mutex
 }
 
 // NewSource loads an initial cert/key pair from disk.
@@ -32,14 +37,33 @@ func NewSelfSignedSource() (*Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Source{}
+	s := &Source{selfSigned: true}
 	s.cert.Store(cert)
 	return s, nil
 }
 
 // GetCertificate implements tls.Config.GetCertificate.
 func (s *Source) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	if s.selfSigned && time.Until(s.Expiry()) < selfSignedRenewal {
+		s.renewing.Lock()
+		defer s.renewing.Unlock()
+		if time.Until(s.Expiry()) < selfSignedRenewal { // not renewed while waiting
+			cert, err := generateSelfSigned()
+			if err != nil {
+				return nil, err
+			}
+			s.cert.Store(cert)
+		}
+	}
 	return s.cert.Load(), nil
+}
+
+// Expiry is when the certificate currently served stops being valid.
+func (s *Source) Expiry() time.Time {
+	if leaf := s.cert.Load().Leaf; leaf != nil {
+		return leaf.NotAfter
+	}
+	return time.Time{}
 }
 
 // Reload re-reads the cert/key pair from disk and atomically swaps it in.
