@@ -54,6 +54,9 @@ func MustParse(layoutFS fs.FS, layoutPath string, pageFS fs.FS, pagePath string)
 type UI struct {
 	Brand  *branding.Brand
 	Locale *i18n.Locale // when neither the cookie nor the browser decides
+	// CSRFToken returns the token for the shell's own form (log out), issuing
+	// one if needed: web.IssueCSRFToken, which this package can't import.
+	CSRFToken func(w http.ResponseWriter, r *http.Request) string
 }
 
 // view is what layouts receive; content templates only get Page.
@@ -63,6 +66,7 @@ type view struct {
 	Locale     *i18n.Locale
 	Locales    []*i18n.Locale
 	JSMessages map[string]string
+	CSRFToken  string
 	// ReturnTo is where the language picker leads back to; empty hides it.
 	ReturnTo string
 }
@@ -111,6 +115,12 @@ func (u *UI) RenderStatus(w http.ResponseWriter, r *http.Request, status int, p 
 	if r.Method == http.MethodGet {
 		v.ReturnTo = r.URL.RequestURI()
 	}
+	if u != nil && u.CSRFToken != nil {
+		v.CSRFToken = u.CSRFToken(w, r)
+	}
+	// Personal data and one-time forms, not to be shown again from a cache
+	// after logging out.
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = p.byLang[locale.Code].ExecuteTemplate(w, "layout", v)

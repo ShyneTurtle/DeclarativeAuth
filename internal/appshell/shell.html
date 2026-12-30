@@ -17,7 +17,10 @@
   <div class="app-shell">
     <header class="app-header">
       {{template "brand" .}}
-      <a href="/logout" class="btn secondary small">{{icon "logout"}}{{t "nav.logout"}}</a>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <button type="submit" class="secondary small">{{icon "logout"}}{{t "nav.logout"}}</button>
+      </form>
     </header>
     <main class="tabbed-card">
       {{with .Page}}{{if .IsAdmin}}

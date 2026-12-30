@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -13,7 +14,6 @@ import (
 	"declarativeauth/internal/appshell"
 	"declarativeauth/internal/auth"
 	"declarativeauth/internal/identity"
-	"declarativeauth/internal/mail"
 	"declarativeauth/internal/store"
 )
 
@@ -21,11 +21,10 @@ import (
 // page to the shared auth core.
 type Handlers struct {
 	UI             *appshell.UI
+	SignIn         *SignIn
 	Authenticator  *auth.Authenticator
 	Sessions       *SessionManager
 	TrustedProxies *auth.TrustedProxies
-	Audit          *store.AuditStore
-	StaticFS       http.Handler
 
 	// Snapshot and AdminGroup back the home page: the user's declared
 	// name/email, and whether to show the admin tabs. ConfigEditorEnabled
@@ -42,19 +41,6 @@ type Handlers struct {
 	// always served regardless, since it's also where a user's name/email
 	// live and where post-login/reset redirects with no return_to land.
 	Passkeys *store.WebAuthnCredentialStore
-
-	// Email-based MFA. Unlike Passkeys, this is a core requirement, not a
-	// conditional feature, so these are always set (see internal/server/run.go)
-	// and handleLoginSubmit always consults MFAPolicy after a successful
-	// password check.
-	MFAPolicy     *auth.MFAPolicy
-	MFAChallenges *store.EmailChallengeStore
-	MFAMail       *mail.Client
-	MFACodeTTL    time.Duration // defaults to 10 minutes if zero, see mfaChallengeTTL
-
-	// TOTP, if non-nil, enables the authenticator-app section of the home
-	// page (see TOTPHandlers).
-	TOTP *store.TOTPStore
 
 	// OnLoginResult is an optional metrics hook, called after every login
 	// attempt (mirrors ldapserver.Handler.OnBind so both protocols feed the
@@ -171,24 +157,16 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 	u := snap.Users[username]
 
 	mfaRequired := snap.MFARequiredByDeclaration(username)
-	mfaSelfEnabled := false
-	if h.MFAPolicy != nil && h.MFAPolicy.Settings != nil {
-		var err error
-		mfaSelfEnabled, err = h.MFAPolicy.Settings.IsEnabled(r.Context(), username)
-		if err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
+	mfaSelfEnabled, err := h.SignIn.Policy.Settings.IsEnabled(r.Context(), username)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
 	}
 
-	totpEnrolled := false
-	if h.TOTP != nil {
-		var err error
-		totpEnrolled, err = h.TOTP.IsEnrolled(r.Context(), username)
-		if err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
+	totpEnrolled, err := h.SignIn.hasApp(r.Context(), username)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
 	}
 
 	h.UI.Render(w, r, homeTmpl, homePageData{
@@ -204,7 +182,7 @@ func (h *Handlers) handleHome(w http.ResponseWriter, r *http.Request) {
 		Passkeys:            views,
 		MFARequired:         mfaRequired,
 		MFASelfEnabled:      mfaSelfEnabled,
-		TOTPEnabled:         h.TOTP != nil,
+		TOTPEnabled:         h.SignIn.TOTP != nil,
 		TOTPEnrolled:        totpEnrolled,
 	})
 }
@@ -238,8 +216,10 @@ func (h *Handlers) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// browser in (e.g. by completing a password reset) via the same
 	// shared session cookie, making this tab's still-open login form
 	// stale. Rather than let it fail confusingly, notice the now-valid
-	// session and finish the redirect it was already trying to do.
-	if !forceReauth {
+	// session and finish the redirect it was already trying to do. A
+	// submitted form is always processed: whoever typed a password wants it
+	// checked, not to continue as whoever is logged in.
+	if !forceReauth && r.Method == http.MethodGet {
 		if _, ok := h.Sessions.CurrentUser(r); ok {
 			http.Redirect(w, r, returnTo, http.StatusSeeOther)
 			return
@@ -270,93 +250,102 @@ type errorPageData struct {
 
 func (h *Handlers) handleLoginSubmit(w http.ResponseWriter, r *http.Request, secure bool) {
 	returnTo := sanitizeReturnTo(r.FormValue("return_to"))
+	username := r.FormValue("username")
+	retry := func(status int, msg string) {
+		h.UI.RenderStatus(w, r, status, loginTmpl, loginPageData{
+			PasskeysEnabled: h.Passkeys != nil, Title: h.UI.T(r, "login.title"), Error: h.UI.T(r, msg),
+			CSRFToken: IssueCSRFToken(w, r, secure), ReturnTo: returnTo, Username: username,
+		})
+	}
 	if !ValidCSRF(r) {
-		h.UI.Render(w, r, loginTmpl, loginPageData{PasskeysEnabled: h.Passkeys != nil, Title: h.UI.T(r, "login.title"), Error: h.UI.T(r, "common.session_expired"), CSRFToken: IssueCSRFToken(w, r, secure), ReturnTo: returnTo})
+		retry(http.StatusOK, "common.session_expired")
 		return
 	}
 
-	username := r.FormValue("username")
-	password := r.FormValue("password")
-	sourceIP := h.TrustedProxies.ClientIP(r).String()
-
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	// Enough to wait for other logins (see auth.ErrBusy) and to send an email.
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	start := time.Now()
-	result, err := h.Authenticator.Authenticate(ctx, username, password, sourceIP)
+	result, err := h.Authenticator.Authenticate(ctx, username, r.FormValue("password"), h.TrustedProxies.ClientIP(r).String())
 	if h.OnLoginResult != nil {
 		h.OnLoginResult(err == nil, time.Since(start))
 	}
-	eventType := "oidc_login_success"
 	if err != nil {
-		eventType = "oidc_login_failure"
-	}
-	// Audit/session identity: the canonical username Authenticate resolved
-	// the identifier to when known, otherwise the raw (unresolved) input --
-	// so a login via email is recorded under the same username a login via
-	// the username itself would be.
-	auditUsername := username
-	if result != nil {
-		auditUsername = result.Username
-	}
-	if err != nil {
-		if h.Audit != nil {
-			reason := ""
-			var ae *auth.AuthError
-			if errors.As(err, &ae) {
-				reason = string(ae.Reason)
+		var ae *auth.AuthError
+		if !errors.As(err, &ae) {
+			// Not the user's fault, so don't blame their password.
+			if h.Logger != nil {
+				level := slog.LevelError
+				if errors.Is(err, auth.ErrBusy) {
+					level = slog.LevelWarn // overloaded, not broken
+				}
+				h.Logger.Log(ctx, level, "login could not be checked", "component", "web", "error", err)
 			}
-			if err := h.Audit.Write(ctx, store.AuditEvent{
-				Username: auditUsername, EventType: eventType, Detail: reason, UserAgent: r.UserAgent(),
-			}); err != nil && h.Logger != nil {
-				h.Logger.Error("audit write failed", "component", "web", "event_type", eventType, "error", err)
-			}
+			retry(http.StatusServiceUnavailable, "common.unavailable")
+			return
 		}
+		// The canonical username when known, so a login by email is recorded
+		// like one by username; otherwise what was typed.
+		auditUsername, _ := h.Snapshot().ResolveIdentifier(username)
+		h.SignIn.RecordAudit(r, auditUsername, "oidc_login_failure", string(ae.Reason))
 		// Generic error regardless of cause, to avoid user enumeration.
-		h.UI.Render(w, r, loginTmpl, loginPageData{PasskeysEnabled: h.Passkeys != nil, Title: h.UI.T(r, "login.title"), Error: h.UI.T(r, "login.invalid"), CSRFToken: IssueCSRFToken(w, r, secure), ReturnTo: returnTo})
+		retry(http.StatusOK, "login.invalid")
 		return
 	}
 
-	if h.MFAPolicy != nil {
-		mfaRequired, mfaErr := h.MFAPolicy.Required(ctx, result.Username)
-		if mfaErr != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		if mfaRequired {
-			if h.Audit != nil {
-				if err := h.Audit.Write(ctx, store.AuditEvent{Username: result.Username, EventType: "oidc_login_mfa_sent", UserAgent: r.UserAgent()}); err != nil && h.Logger != nil {
-					h.Logger.Error("audit write failed", "component", "web", "event_type", "oidc_login_mfa_sent", "error", err)
-				}
-			}
-			if err := h.startMFAChallenge(w, r, secure, result.Username, returnTo); err != nil {
-				if h.Logger != nil {
-					h.Logger.Error("failed to send MFA challenge email", "component", "web", "username", result.Username, "error", err)
-				}
-				http.Error(w, "internal error", http.StatusInternalServerError)
-				return
-			}
-			http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
-			return
-		}
-	}
-
-	if h.Audit != nil {
-		if err := h.Audit.Write(ctx, store.AuditEvent{Username: auditUsername, EventType: eventType, UserAgent: r.UserAgent()}); err != nil && h.Logger != nil {
-			h.Logger.Error("audit write failed", "component", "web", "event_type", eventType, "error", err)
-		}
-	}
-	if err := h.Sessions.Issue(ctx, w, result.Username, r.UserAgent(), sourceIP); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	next, err := h.SignIn.Continue(ctx, w, r, result.Username, returnTo, false)
+	if err != nil {
+		h.SignIn.fail(w, r, result.Username, err)
 		return
 	}
-
-	http.Redirect(w, r, returnTo, http.StatusSeeOther)
+	event := "oidc_login_success"
+	if next == "/login/mfa" {
+		event = "oidc_login_mfa_sent"
+	}
+	h.SignIn.RecordAudit(r, result.Username, event, "")
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
+type logoutPageData struct {
+	Title     string
+	CSRFToken string
+	Action    string
+	Params    url.Values
+}
+
+// handleLogout logs out on a form post. A plain link, which any site can point
+// a browser to, only gets the question.
 func (h *Handlers) handleLogout(w http.ResponseWriter, r *http.Request) {
-	h.Sessions.Clear(w, r)
+	if _, ok := h.Sessions.CurrentUser(r); ok {
+		if !h.Confirmed(r) {
+			h.AskLogout(w, r, "/logout", nil)
+			return
+		}
+		if err := h.Logout(w, r); err != nil {
+			h.SignIn.fail(w, r, "", err)
+			return
+		}
+	}
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// Logout, Confirmed and AskLogout implement oidcserver.LogoutUI.
+func (h *Handlers) Logout(w http.ResponseWriter, r *http.Request) error {
+	return h.Sessions.Clear(w, r)
+}
+
+// Confirmed reports whether r comes from one of our own forms.
+func (h *Handlers) Confirmed(r *http.Request) bool {
+	return r.Method == http.MethodPost && ValidCSRF(r)
+}
+
+// AskLogout shows the confirmation page, which posts params to action.
+func (h *Handlers) AskLogout(w http.ResponseWriter, r *http.Request, action string, params url.Values) {
+	h.UI.Render(w, r, logoutTmpl, logoutPageData{
+		Title: h.UI.T(r, "logout.title"), CSRFToken: IssueCSRFToken(w, r, h.TrustedProxies.IsForwardedHTTPS(r)),
+		Action: action, Params: params,
+	})
 }
 
 // sanitizeReturnTo only allows same-site relative paths, guarding against

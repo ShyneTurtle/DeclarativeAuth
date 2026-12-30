@@ -50,9 +50,9 @@ type PasskeyHandlers struct {
 	Credentials    *store.WebAuthnCredentialStore
 	Ceremonies     *store.WebAuthnCeremonyStore
 	Snapshot       func() *identity.Snapshot
+	SignIn         *SignIn
 	Sessions       *SessionManager
 	TrustedProxies *auth.TrustedProxies
-	Audit          *store.AuditStore
 
 	// OnLoginResult is an optional metrics hook, mirroring Handlers.OnLoginResult
 	// so passkey logins feed the same declarativeauth_login_attempts_total /
@@ -150,6 +150,9 @@ func (h *PasskeyHandlers) handleRegisterFinish(w http.ResponseWriter, r *http.Re
 	if name == "" {
 		name = "Passkey"
 	}
+	if rs := []rune(name); len(rs) > 100 {
+		name = string(rs[:100])
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -174,11 +177,7 @@ func (h *PasskeyHandlers) handleRegisterFinish(w http.ResponseWriter, r *http.Re
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if h.Audit != nil {
-		if err := h.Audit.Write(ctx, store.AuditEvent{Username: username, EventType: "passkey_registered", Detail: name, UserAgent: r.UserAgent()}); err != nil && h.Logger != nil {
-			h.Logger.Error("audit write failed", "component", "web", "event_type", "passkey_registered", "error", err)
-		}
-	}
+	h.SignIn.RecordAudit(r, username, "passkey_registered", name)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -208,11 +207,7 @@ func (h *PasskeyHandlers) handleDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "passkey not found", http.StatusNotFound)
 		return
 	}
-	if h.Audit != nil {
-		if err := h.Audit.Write(ctx, store.AuditEvent{Username: username, EventType: "passkey_deleted", UserAgent: r.UserAgent()}); err != nil && h.Logger != nil {
-			h.Logger.Error("audit write failed", "component", "web", "event_type", "passkey_deleted", "error", err)
-		}
-	}
+	h.SignIn.RecordAudit(r, username, "passkey_deleted", "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -221,7 +216,7 @@ func (h *PasskeyHandlers) handleLoginStart(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	assertion, session, err := h.WebAuthn.BeginDiscoverableLogin()
+	assertion, session, err := h.WebAuthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationPreferred))
 	if err != nil {
 		http.Error(w, "could not start passkey login", http.StatusInternalServerError)
 		return
@@ -242,7 +237,7 @@ func (h *PasskeyHandlers) handleLoginFinish(w http.ResponseWriter, r *http.Reque
 	}
 	returnTo := sanitizeReturnTo(r.URL.Query().Get("return_to"))
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	session, err := h.loadCeremony(w, r, ctx)
@@ -257,53 +252,56 @@ func (h *PasskeyHandlers) handleLoginFinish(w http.ResponseWriter, r *http.Reque
 		resolvedUsername = string(userHandle)
 		return h.loadUser(ctx, resolvedUsername)
 	}
-	authedUser, cred, err := h.WebAuthn.FinishPasskeyLogin(handler, *session, r)
+	_, cred, err := h.WebAuthn.FinishPasskeyLogin(handler, *session, r)
 
-	success := err == nil
-	if success {
-		snap := h.Snapshot()
-		u, exists := snap.Users[resolvedUsername]
-		if !exists || !u.Enabled {
-			success = false
-		}
+	reason := ""
+	if err != nil {
+		reason = "invalid"
+	} else if _, active := h.Snapshot().ActiveUser(resolvedUsername); !active {
+		reason = string(auth.ReasonDisabled)
+	} else if cred.Authenticator.CloneWarning {
+		// The passkey's use counter went backwards: another copy of it is in
+		// use somewhere. Only hardware keys, which can't be copied
+		// legitimately, have a counter at all.
+		reason = "cloned_authenticator"
 	}
 	if h.OnLoginResult != nil {
-		h.OnLoginResult(success, time.Since(start))
+		h.OnLoginResult(reason == "", time.Since(start))
 	}
-	if !success {
-		if h.Audit != nil {
-			if err := h.Audit.Write(ctx, store.AuditEvent{Username: resolvedUsername, EventType: "passkey_login_failure", UserAgent: r.UserAgent()}); err != nil && h.Logger != nil {
-				h.Logger.Error("audit write failed", "component", "web", "event_type", "passkey_login_failure", "error", err)
-			}
-		}
+	if reason != "" {
+		h.SignIn.RecordAudit(r, resolvedUsername, "passkey_login_failure", reason)
 		http.Error(w, "passkey login failed", http.StatusUnauthorized)
 		return
 	}
 
-	wu, _ := authedUser.(*webauthnUser)
 	if err := h.Credentials.UpdateCredential(ctx, *cred); err != nil {
 		if h.Logger != nil {
-			h.Logger.Error("failed to update passkey credential (sign count)", "component", "web", "username", wu.username, "error", err)
+			h.Logger.Error("failed to update passkey credential (sign count)", "component", "web", "username", resolvedUsername, "error", err)
 		}
-		if h.Audit != nil {
-			if err := h.Audit.Write(ctx, store.AuditEvent{Username: wu.username, EventType: "passkey_credential_update_failed", Detail: err.Error()}); err != nil && h.Logger != nil {
-				h.Logger.Error("audit write failed", "component", "web", "event_type", "passkey_credential_update_failed", "error", err)
-			}
-		}
-	}
-	if h.Audit != nil {
-		if err := h.Audit.Write(ctx, store.AuditEvent{Username: wu.username, EventType: "passkey_login_success", UserAgent: r.UserAgent()}); err != nil && h.Logger != nil {
-			h.Logger.Error("audit write failed", "component", "web", "event_type", "passkey_login_success", "error", err)
-		}
-	}
-
-	sourceIP := h.TrustedProxies.ClientIP(r).String()
-	if err := h.Sessions.Issue(ctx, w, wu.username, r.UserAgent(), sourceIP); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	h.clearCeremonyCookie(w)
-	writeJSON(w, map[string]string{"redirect": returnTo})
+
+	// A passkey unlocked with a fingerprint, face or PIN is two factors
+	// already. One that only takes a touch is just something the user has,
+	// which whoever finds or steals it has too.
+	next := returnTo
+	detail := "user_verified"
+	if cred.Flags.UserVerified {
+		err = h.Sessions.Issue(ctx, w, r, resolvedUsername)
+	} else {
+		detail = "user_not_verified"
+		next, err = h.SignIn.Continue(ctx, w, r, resolvedUsername, returnTo, false)
+	}
+	if err != nil {
+		if h.Logger != nil {
+			h.Logger.Error("passkey sign-in failed", "component", "web", "username", resolvedUsername, "error", err)
+		}
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	h.SignIn.RecordAudit(r, resolvedUsername, "passkey_login_success", detail)
+	writeJSON(w, map[string]string{"redirect": next})
 }
 
 func (h *PasskeyHandlers) saveCeremony(ctx context.Context, w http.ResponseWriter, r *http.Request, session *webauthn.SessionData, ttl time.Duration) error {

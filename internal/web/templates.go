@@ -24,6 +24,7 @@ func mustParseShell(page string) *appshell.Page {
 
 var (
 	loginTmpl        = mustParse("login.html")
+	logoutTmpl       = mustParse("logout.html")
 	errorTmpl        = mustParse("error.html")
 	resetRequestTmpl = mustParse("reset_request.html")
 	resetSentTmpl    = mustParse("reset_sent.html")

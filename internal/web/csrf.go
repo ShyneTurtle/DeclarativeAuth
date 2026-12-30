@@ -23,6 +23,9 @@ func IssueCSRFToken(w http.ResponseWriter, r *http.Request, secure bool) string 
 		return c.Value
 	}
 	token, _ := randomToken(24)
+	// A page can hold several forms that each ask for the token: they must all
+	// get the one the browser will keep.
+	r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: token})
 	http.SetCookie(w, &http.Cookie{
 		Name:     csrfCookieName,
 		Value:    token,

@@ -22,14 +22,13 @@ import (
 // for the first time, since a user with no `credentials` row is exactly the
 // bootstrap state.
 type ResetHandlers struct {
+	SignIn   *SignIn // continues into a login after a successful reset, see handleResetConfirmSubmit
 	Tokens   *store.ResetTokenStore
-	Creds    *store.CredentialStore
+	Accounts *store.AccountStore
 	UI       *appshell.UI
 	Snapshot func() *identity.Snapshot
 	Mail     *mail.Client
 	Hasher   *auth.Hasher
-	Audit    *store.AuditStore
-	Sessions *SessionManager // used to auto-log-in immediately after a successful reset, see handleResetConfirmSubmit
 	TTL      time.Duration
 	BaseURL  string // e.g. "https://auth.example.com", used to build the emailed link
 	Policy   auth.PasswordPolicy
@@ -44,24 +43,33 @@ type ResetHandlers struct {
 	// way, so there was no other signal an attacker would even need to
 	// avoid to spam a known address. Optional: nil disables throttling.
 	RateLimiter *auth.RateLimiter
+
+	// sending bounds the reset emails being sent in the background.
+	sending chan struct{}
 }
+
+// maxPendingResets is how many reset requests may wait for the mail server.
+const maxPendingResets = 16
 
 // CurrentUser resolves the requester's authenticated username from the web
 // session cookie, for gating the admin-only setup-link endpoint.
 type CurrentUserFunc func(r *http.Request) (string, bool)
 
 // RegisterRoutes mounts /reset, /reset/confirm, and the admin-only
-// send-setup-link endpoint on mux.
+// send-setup-link endpoint (unless adminGroup is empty) on mux.
 func (h *ResetHandlers) RegisterRoutes(mux *http.ServeMux, trustedProxies *auth.TrustedProxies, currentUser CurrentUserFunc, adminGroup string) {
+	h.sending = make(chan struct{}, maxPendingResets)
 	mux.HandleFunc("/reset", func(w http.ResponseWriter, r *http.Request) {
 		h.handleReset(w, r, trustedProxies)
 	})
 	mux.HandleFunc("/reset/confirm", func(w http.ResponseWriter, r *http.Request) {
 		h.handleResetConfirm(w, r, trustedProxies)
 	})
-	mux.HandleFunc("/admin/send-setup-link", func(w http.ResponseWriter, r *http.Request) {
-		h.handleSendSetupLink(w, r, currentUser, adminGroup)
-	})
+	if adminGroup != "" {
+		mux.HandleFunc("/admin/send-setup-link", func(w http.ResponseWriter, r *http.Request) {
+			h.handleSendSetupLink(w, r, currentUser, adminGroup)
+		})
+	}
 }
 
 // handleSendSetupLink lets an admin (any user in adminGroup, resolved via
@@ -97,9 +105,22 @@ func (h *ResetHandlers) handleSendSetupLink(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	if !target.Enabled {
+		http.Error(w, "this account is disabled", http.StatusConflict)
+		return
+	}
+	if target.Email == "" {
+		http.Error(w, "this account has no email address", http.StatusConflict)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	raw, _ := randomToken(32)
+	raw, err := randomToken(32)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	if err := h.Tokens.Create(ctx, hashToken(raw), username, h.ttl()); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -112,11 +133,7 @@ func (h *ResetHandlers) handleSendSetupLink(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "failed to send email: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if h.Audit != nil {
-		if err := h.Audit.Write(ctx, store.AuditEvent{Username: username, EventType: "password_reset_requested", Detail: "admin-triggered by " + requester}); err != nil && h.Logger != nil {
-			h.Logger.Error("audit write failed", "component", "web", "event_type", "password_reset_requested", "error", err)
-		}
-	}
+	h.SignIn.RecordAudit(r, username, "password_reset_requested", "admin-triggered by "+requester)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -166,8 +183,11 @@ func (h *ResetHandlers) handleResetSubmit(w http.ResponseWriter, r *http.Request
 	if h.RateLimiter != nil {
 		var err error
 		locked, err = h.RateLimiter.IsLocked(ctx, username, sourceIP)
-		if err != nil && h.Logger != nil {
-			h.Logger.Error("reset rate limit check failed", "component", "web", "error", err)
+		if err != nil {
+			locked = true // can't tell, so don't send
+			if h.Logger != nil {
+				h.Logger.Error("reset rate limit check failed", "component", "web", "error", err)
+			}
 		}
 		if err := h.RateLimiter.RecordFailure(ctx, username, sourceIP); err != nil && h.Logger != nil {
 			h.Logger.Error("reset rate limit record failed", "component", "web", "error", err)
@@ -178,37 +198,64 @@ func (h *ResetHandlers) handleResetSubmit(w http.ResponseWriter, r *http.Request
 	// token/email for it, same as an unrecognized identifier or a
 	// throttled request, so the response below never reveals which case
 	// applied (no user enumeration either way).
-	if resolved && !locked && snap.Users[username].PasswordHash == "" {
-		target := snap.Users[username]
-		raw, _ := randomToken(32)
-		tokenHash := hashToken(raw)
-		if err := h.Tokens.Create(ctx, tokenHash, username, h.ttl()); err == nil {
-			link := h.BaseURL + "/reset/confirm?token=" + raw
-			// Carries the original destination through the email link, so
-			// completing the reset can land the user back where they were
-			// headed instead of a bare, context-less /login.
-			if returnTo != "" && returnTo != "/" {
-				link += "&return_to=" + url.QueryEscape(returnTo)
-			}
-			// The link always goes to the user's declared email, never to
-			// whatever the requester typed -- so typing a username still
-			// sends the link to its owner's real address, not nowhere.
-			// The response to the caller never reflects send failure here
-			// (always the same page, to avoid user enumeration -- see
-			// below), so this is the only place such a failure surfaces.
-			if err := h.Mail.SendReset(h.UI.LocaleFor(r), target.Email, link, h.ttl()); err != nil && h.Logger != nil {
-				h.Logger.Error("failed to send password reset email", "component", "web", "username", username, "error", err)
-			}
-			if h.Audit != nil {
-				if err := h.Audit.Write(ctx, store.AuditEvent{Username: username, EventType: "password_reset_requested"}); err != nil && h.Logger != nil {
-					h.Logger.Error("audit write failed", "component", "web", "event_type", "password_reset_requested", "error", err)
-				}
-			}
-		}
+	if target, active := snap.ActiveUser(username); resolved && active && !locked && target.PasswordHash == "" {
+		// In the background, as this can take seconds: a slower response
+		// would tell that the account exists.
+		h.sendInBackground(r, target, returnTo)
 	}
 	// Always the same response, regardless of whether the identifier
 	// matched, to avoid user enumeration.
 	h.UI.Render(w, r, resetSentTmpl, map[string]any{"Title": h.UI.T(r, "reset.sent_title"), "ExpiresIn": h.UI.LocaleFor(r).Duration(h.ttl()), "ReturnTo": returnTo})
+}
+
+// sendInBackground creates a reset token for target and emails it. The link
+// always goes to the user's declared email, never to whatever the requester
+// typed. Nothing is reported back to them (see handleResetSubmit), so the log
+// and the audit trail are the only places a failure shows.
+func (h *ResetHandlers) sendInBackground(r *http.Request, target identity.User, returnTo string) {
+	fail := func(reason string, err error) {
+		h.SignIn.RecordAudit(r, target.Username, "password_reset_not_sent", reason)
+		if h.Logger != nil {
+			h.Logger.Error("password reset email not sent", "component", "web", "username", target.Username, "reason", reason, "error", err)
+		}
+	}
+	locale := h.UI.LocaleFor(r)
+	r = r.Clone(context.WithoutCancel(r.Context()))
+	select {
+	case h.sending <- struct{}{}:
+	default:
+		go fail("too_many_pending", nil)
+		return
+	}
+	go func() {
+		defer func() { <-h.sending }()
+		if target.Email == "" {
+			fail("no_email", nil)
+			return
+		}
+		raw, err := randomToken(32)
+		if err != nil {
+			fail("internal", err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := h.Tokens.Create(ctx, hashToken(raw), target.Username, h.ttl()); err != nil {
+			fail("internal", err)
+			return
+		}
+		h.SignIn.RecordAudit(r, target.Username, "password_reset_requested", "")
+		link := h.BaseURL + "/reset/confirm?token=" + raw
+		// Carries the original destination through the email link, so
+		// completing the reset can land the user back where they were
+		// headed instead of a bare, context-less /login.
+		if returnTo != "/" {
+			link += "&return_to=" + url.QueryEscape(returnTo)
+		}
+		if err := h.Mail.SendReset(locale, target.Email, link, h.ttl()); err != nil {
+			fail("send_failed", err)
+		}
+	}()
 }
 
 func (h *ResetHandlers) handleResetConfirm(w http.ResponseWriter, r *http.Request, tp *auth.TrustedProxies) {
@@ -220,7 +267,8 @@ func (h *ResetHandlers) handleResetConfirm(w http.ResponseWriter, r *http.Reques
 		if token != "" {
 			username, ok = h.Tokens.Peek(r.Context(), hashToken(token))
 		}
-		if !ok {
+		target, active := h.Snapshot().ActiveUser(username)
+		if !ok || !active {
 			h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.invalid_title"), Message: h.UI.T(r, "reset.invalid")})
 			return
 		}
@@ -228,7 +276,7 @@ func (h *ResetHandlers) handleResetConfirm(w http.ResponseWriter, r *http.Reques
 		// identity.User.PasswordHash) after this link was emailed --
 		// checked here too, not just on submit, so the user finds out
 		// immediately instead of after filling in the form.
-		if h.Snapshot().Users[username].PasswordHash != "" {
+		if target.PasswordHash != "" {
 			h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.managed_title"), Message: h.UI.T(r, "reset.managed")})
 			return
 		}
@@ -293,7 +341,8 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	// From here on the link is spent, so finish even if the browser goes away.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	defer cancel()
 
 	result, err := h.Tokens.Consume(ctx, hashToken(token))
@@ -305,7 +354,12 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 	// POST (e.g. an admin declares a passwordHash for this account while
 	// the form was open) -- re-check here too rather than trusting the GET
 	// check alone.
-	if h.Snapshot().Users[result.Username].PasswordHash != "" {
+	target, active := h.Snapshot().ActiveUser(result.Username)
+	if !active {
+		h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.invalid_title"), Message: h.UI.T(r, "reset.invalid")})
+		return
+	}
+	if target.PasswordHash != "" {
 		h.UI.Render(w, r, errorTmpl, errorPageData{Title: h.UI.T(r, "reset.managed_title"), Message: h.UI.T(r, "reset.managed")})
 		return
 	}
@@ -315,31 +369,26 @@ func (h *ResetHandlers) handleResetConfirmSubmit(w http.ResponseWriter, r *http.
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if err := h.Creds.Upsert(ctx, result.Username, encoded, auth.NTHash(password)); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	if err := h.Accounts.ChangePassword(ctx, result.Username, encoded, auth.NTHash(password), true); err != nil {
+		h.SignIn.fail(w, r, result.Username, err)
 		return
 	}
-	if h.Audit != nil {
-		if err := h.Audit.Write(ctx, store.AuditEvent{Username: result.Username, EventType: "password_reset_completed"}); err != nil && h.Logger != nil {
-			h.Logger.Error("audit write failed", "component", "web", "event_type", "password_reset_completed", "error", err)
-		}
-	}
+	h.SignIn.RecordAudit(r, result.Username, "password_reset_completed", "")
 
-	// Auto-login: the reset token already proved control of the account, so
-	// making the user re-enter the password they just chose on a separate
-	// /login page is redundant friction, and it's what previously stranded
-	// people on a bare /login with the original return_to (e.g. an OIDC
-	// /authorize redirect) lost. If session issuance fails for some reason,
-	// fall back to /login rather than erroring -- the password change itself
-	// already succeeded.
-	if h.Sessions != nil {
-		sourceIP := tp.ClientIP(r).String()
-		if err := h.Sessions.Issue(ctx, w, result.Username, r.UserAgent(), sourceIP); err == nil {
-			http.Redirect(w, r, returnTo, http.StatusSeeOther)
-			return
+	// Sign in right away: the link already proved control of the account, so
+	// making the user re-enter the password they just chose is redundant
+	// friction, and it's what previously stranded people on a bare /login with
+	// the original return_to (e.g. an OIDC /authorize redirect) lost. It stands
+	// in for the password only: MFA still applies. If it fails, the password
+	// change itself already succeeded, so fall back to /login.
+	next, err := h.SignIn.Continue(ctx, w, r, result.Username, returnTo, true)
+	if err != nil {
+		if h.Logger != nil {
+			h.Logger.Error("could not sign in after a password reset", "component", "web", "username", result.Username, "error", err)
 		}
+		next = "/login?return_to=" + url.QueryEscape(returnTo)
 	}
-	http.Redirect(w, r, "/login?return_to="+url.QueryEscape(returnTo), http.StatusSeeOther)
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 // policyMessage explains a rejected password in the visitor's language.

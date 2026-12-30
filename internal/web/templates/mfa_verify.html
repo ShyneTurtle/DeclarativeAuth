@@ -12,9 +12,13 @@
   </label>
   <button type="submit">{{t "mfa.verify"}}</button>
 </form>
+{{if not .AppOnly}}
 <form method="post" action="/login/mfa/resend">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <button type="submit" class="secondary">{{if .EmailSent}}{{t "mfa.resend"}}{{else}}{{t "mfa.email_instead"}}{{end}}</button>
 </form>
+{{else}}
+<p class="muted">{{t "mfa.app_only"}}</p>
+{{end}}
 <p class="card-links"><a href="/login">{{t "common.back_to_login"}}</a></p>
 {{end}}

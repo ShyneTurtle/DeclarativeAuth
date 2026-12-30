@@ -1,0 +1,9 @@
+{{define "content"}}
+<p class="muted">{{t "logout.confirm"}}</p>
+<form method="post" action="{{.Action}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  {{range $name, $values := .Params}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">
+  {{end}}{{end}}<button type="submit">{{t "nav.logout"}}</button>
+</form>
+<p class="card-links"><a href="/">{{t "common.cancel"}}</a></p>
+{{end}}

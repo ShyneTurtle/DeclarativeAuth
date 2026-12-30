@@ -68,7 +68,7 @@
     if (chars.length === 0) return 0;
     var best = 1, cur = 1, dir = 0;
     for (var i = 1; i < chars.length; i++) {
-      var d = normalize(chars[i]).charCodeAt(0) - normalize(chars[i - 1]).charCodeAt(0);
+      var d = normalize(chars[i]).codePointAt(0) - normalize(chars[i - 1]).codePointAt(0);
       if (d === 1 || d === -1) {
         cur = (cur > 1 && d !== dir) ? 2 : cur + 1;
         dir = d;
@@ -85,7 +85,7 @@
   // sequence-run attack estimates, taking the cheapest (minimum) of the three.
   function passwordBits(password) {
     if (!password) return 0;
-    var chars = password.split("");
+    var chars = Array.from(password);
     var pool = charPool(chars);
     if (pool === 0) return 0;
 
