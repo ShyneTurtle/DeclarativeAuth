@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"declarativeauth/internal/buildinfo"
 	"declarativeauth/internal/config"
@@ -31,13 +32,13 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := store.Open(ctx, cfg.Database.DSN, cfg.Database.MaxConns)
+	pool, err := store.Open(ctx, cfg.Database.DSN, cfg.Database.MaxConns, cfg.Database.ConnectTimeout.Std())
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	if err := store.Migrate(cfg.Database.DSN); err != nil {
+	if err := store.Migrate(ctx, cfg.Database.DSN); err != nil {
 		return err
 	}
 	logger.Info("migrations applied", "component", "store")
@@ -51,12 +52,15 @@ func runServe(args []string) error {
 		Holder:       holder,
 		Logger:       logger,
 	}
+	accounts := &server.AccountSync{Accounts: &store.AccountStore{Pool: pool}, Logger: logger}
+	watcher.BeforeApply = accounts.Apply
 	watcher.SetMetrics(config.WatcherMetrics{
-		ReloadSuccess: func() { metricsRegistry.ConfigReloadTotal.WithLabelValues("success").Inc() },
-		ReloadFailure: func() { metricsRegistry.ConfigReloadTotal.WithLabelValues("failure").Inc() },
+		ReloadSuccess: func() { metricsRegistry.ConfigReloadTotal.Inc("success") },
+		ReloadFailure: func() { metricsRegistry.ConfigReloadTotal.Inc("failure") },
 		ChangeCount: func(kind string, n int) {
-			metricsRegistry.ConfigReloadChanges.WithLabelValues(kind).Add(float64(n))
+			metricsRegistry.ConfigReloadChanges.Add(float64(n), kind)
 		},
+		Duration: func(d time.Duration) { metricsRegistry.ConfigReloadDuration.Observe(d) },
 	})
 	if err := watcher.LoadInitial(); err != nil {
 		return err
@@ -68,6 +72,8 @@ func runServe(args []string) error {
 			logger.Error("config watcher stopped", "component", "config", "error", err)
 		}
 	}()
+
+	go accounts.Run(ctx, holder.Get)
 
 	snap := holder.Get()
 	logger.Info("declarativeauth ready",

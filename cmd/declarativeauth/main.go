@@ -46,10 +46,10 @@ Commands:
   serve             Run the LDAP/OIDC/web/metrics server (default long-running process)
   migrate           Apply pending Postgres migrations and exit
   validate-config   Validate the declarative users/groups config and exit
-  admin             Admin escape-hatch subcommands (set-password)
-  healthcheck       Check this process's own /readyz over loopback and exit 0/1 (used by the image's HEALTHCHECK)
+  admin             Admin escape-hatch subcommands (set-password, hash-password, reset-mfa)
+  healthcheck       Check that the server running here is ready and exit 0/1 (used by the image's HEALTHCHECK)
 
 serve is configured entirely through DECLARATIVEAUTH_* environment
-variables -- there is no config file. See .env.example at the repo root
-for the full list, defaults, and descriptions.`)
+variables -- there is no config file. See examples/.env.example in the
+repository for the full list, defaults, and descriptions.`)
 }

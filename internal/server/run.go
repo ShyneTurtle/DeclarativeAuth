@@ -66,6 +66,9 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 	if err != nil {
 		return fmt.Errorf("parsing %s: %w", config.EnvNetworkTrustedProxies, err)
 	}
+	ui.CSRFToken = func(w http.ResponseWriter, r *http.Request) string {
+		return web.IssueCSRFToken(w, r, trustedProxies.IsForwardedHTTPS(r))
+	}
 
 	// Each dimension defaults to disabled (DECLARATIVEAUTH_RATE_LIMIT_THRESHOLD
 	// / _IP_THRESHOLD <= 0) and is independently configurable: a hard
@@ -80,8 +83,8 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 	// already treat a nil RateLimiter as "unthrottled". When only one
 	// dimension is enabled, RateLimiter itself skips the disabled one.
 	var loginRateLimiter, resetRateLimiter, oidcTokenRateLimiter *auth.RateLimiter
+	lockouts := &store.LockoutStore{Pool: pool}
 	if cfg.RateLimit.Threshold > 0 || cfg.RateLimit.IPThreshold > 0 {
-		lockouts := &store.LockoutStore{Pool: pool}
 		userParams := auth.ParamsFromConfig(
 			cfg.RateLimit.Threshold,
 			cfg.RateLimit.BackoffBase.Std(),
@@ -99,10 +102,14 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		// password-reset spam and login brute-forcing don't share a budget
 		// -- see auth.RateLimiter.KeyPrefix and web.ResetHandlers.RateLimiter.
 		resetRateLimiter = &auth.RateLimiter{Lockouts: lockouts, Params: userParams, IPParams: ipParams, KeyPrefix: "reset:"}
-		// Throttles /token (client_id + source IP), namespaced the same way
+		// Throttles client secret guessing, namespaced the same way
 		// -- see oidcserver.Provider.RateLimiter.
 		oidcTokenRateLimiter = &auth.RateLimiter{Lockouts: lockouts, Params: userParams, IPParams: ipParams, KeyPrefix: "oidc-token:"}
+		if reg != nil {
+			loginRateLimiter.OnLockout = func(dimension string) { reg.LoginLockoutsTotal.Inc(dimension) }
+		}
 	}
+	mfaLimiter := &auth.MFALimiter{Lockouts: lockouts}
 
 	sessionStore := &store.SessionStore{Pool: pool}
 	mfaSettings := &store.UserMFASettingsStore{Pool: pool}
@@ -124,6 +131,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		RateLimiter: loginRateLimiter,
 		Logger:      logger,
 		MFA:         mfaPolicy,
+		MFALimiter:  mfaLimiter,
 	}
 	if totpStore != nil {
 		authenticator.TOTP = totpStore
@@ -138,7 +146,12 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		HeloDomain:  cfg.SMTP.HeloDomain,
 		ImplicitTLS: cfg.SMTP.ImplicitTLS, Timeout: cfg.SMTP.Timeout.Std(),
 		InsecureSkipVerify: cfg.SMTP.InsecureSkipVerify,
+		AllowPlaintext:     !cfg.SMTP.RequireTLS,
 	}}
+	if reg != nil {
+		mailClient.OnSend = func(purpose string, err error) { reg.SMTPSendTotal.Inc(purpose, resultLabel(err == nil)) }
+		reportPool(pool, reg)
+	}
 
 	g, gctx := errgroup.WithContext(ctx)
 
@@ -154,22 +167,21 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			},
 			Snapshot:      holder.Get,
 			Authenticator: authenticator,
-			TrustedProxy:  trustedProxies,
 			Credentials:   &store.CredentialStore{Pool: pool},
 			SambaGroups:   &store.SambaGroupStore{Pool: pool},
 			Logger:        logger,
 			OnBind: func(username string, success bool, sourceIP, reason string) {
 				eventType := "ldap_bind_failure"
-				result := "failure"
 				if success {
 					eventType = "ldap_bind_success"
-					result = "success"
 				}
 				if reg != nil {
-					reg.LDAPBindsTotal.WithLabelValues(result).Inc()
-					reg.LoginAttemptsTotal.WithLabelValues("ldap", result).Inc()
+					reg.LDAPBindsTotal.Inc(resultLabel(success))
+					reg.LoginAttemptsTotal.Inc("ldap", resultLabel(success))
 				}
-				if err := auditStore.Write(context.Background(), store.AuditEvent{
+				auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := auditStore.Write(auditCtx, store.AuditEvent{
 					Username: username, EventType: eventType, SourceIP: net.ParseIP(sourceIP), Detail: reason,
 				}); err != nil {
 					logger.Error("audit write failed", "component", "ldapserver", "event_type", eventType, "error", err)
@@ -194,7 +206,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			// StartTLS "just works" on the plaintext port with no extra
 			// configuration -- it's opt-in per connection, so plaintext
 			// clients that never send StartTLS are entirely unaffected.
-			startTLSConfig, err := buildTLSConfig(gctx, cfg.TLS, cfg.LDAP.TLS, logger)
+			startTLSConfig, err := buildTLSConfig(gctx, "ldap_starttls", cfg.TLS, cfg.LDAP.TLS, logger, reg)
 			if err != nil {
 				return fmt.Errorf("ldap StartTLS: %w", err)
 			}
@@ -210,7 +222,7 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			})
 		}
 		if cfg.LDAP.SecureListenAddr != "" {
-			tlsCfg, err := buildTLSConfig(gctx, cfg.TLS, cfg.LDAP.TLS, logger)
+			tlsCfg, err := buildTLSConfig(gctx, "ldaps", cfg.TLS, cfg.LDAP.TLS, logger, reg)
 			if err != nil {
 				return fmt.Errorf("ldap TLS: %w", err)
 			}
@@ -227,61 +239,59 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		}
 	}
 
+	// Closed over by the maintenance job below.
+	var oidcKeys *oidcserver.KeyStore
+
 	if cfg.OIDC.ListenAddr != "" || cfg.OIDC.SecureListenAddr != "" {
 		sessions := &web.SessionManager{
-			Sessions: sessionStore,
-			Secure:   cfg.OIDC.SecureListenAddr != "",
-			Logger:   logger,
+			Sessions:       sessionStore,
+			Snapshot:       holder.Get,
+			TrustedProxies: trustedProxies,
+			Logger:         logger,
 		}
-		oidcKeys, err := oidcserver.NewKeyStore(gctx, pool, cfg.OIDC.SigningAlg, cfg.OIDC.KeyRotationInterval.Std(), cfg.OIDC.KeyOverlap.Std())
+		oidcKeys, err = oidcserver.NewKeyStore(gctx, pool, cfg.OIDC.SigningAlg, cfg.OIDC.KeyRotationInterval.Std(), cfg.OIDC.KeyOverlap.Std())
 		if err != nil {
 			return fmt.Errorf("initializing OIDC signing keys: %w", err)
 		}
-		oidcCodes := &store.OIDCCodeStore{Pool: pool}
-		oidcRevocations := &store.RevokedTokenStore{Pool: pool}
-		provider := oidcserver.NewProvider(cfg, oidcKeys, oidcCodes, sessionStore, oidcRevocations, holder.Get, sessions.CurrentUserWithAuthTime, sessions.Clear, logger, oidcTokenRateLimiter, trustedProxies)
-		g.Go(func() error {
-			return maintainOIDCState(gctx, oidcKeys, oidcCodes, oidcRevocations, cfg.OIDC.SigningAlg, cfg.OIDC.KeyRotationInterval.Std(), cfg.OIDC.KeyOverlap.Std(), logger)
-		})
-		mfaChallenges := &store.EmailChallengeStore{Pool: pool}
+		accounts := &store.AccountStore{Pool: pool}
+		signIn := &web.SignIn{
+			UI:             ui,
+			Snapshot:       holder.Get,
+			Sessions:       sessions,
+			TrustedProxies: trustedProxies,
+			Audit:          auditStore,
+			Logger:         logger,
+			Policy:         mfaPolicy,
+			Challenges:     &store.EmailChallengeStore{Pool: pool},
+			Accounts:       accounts,
+			Limiter:        mfaLimiter,
+			Mail:           mailClient,
+			TOTP:           totpStore,
+		}
 		webHandlers := &web.Handlers{
 			UI:                  ui,
+			SignIn:              signIn,
 			Authenticator:       authenticator,
 			Sessions:            sessions,
 			TrustedProxies:      trustedProxies,
-			Audit:               auditStore,
 			Snapshot:            holder.Get,
 			AdminGroup:          cfg.AdminUI.AdminGroup,
 			ConfigEditorEnabled: cfg.AdminUI.ConfigEditor.Enabled,
-			MFAPolicy:           mfaPolicy,
-			MFAChallenges:       mfaChallenges,
-			MFAMail:             mailClient,
-			TOTP:                totpStore,
-			OnLoginResult: func(success bool, d time.Duration) {
-				if reg == nil {
-					return
-				}
-				result := "failure"
-				if success {
-					result = "success"
-				}
-				reg.LoginAttemptsTotal.WithLabelValues("oidc", result).Inc()
-				reg.LoginDurationSeconds.WithLabelValues("oidc").Observe(d.Seconds())
-			},
-			Logger: logger,
+			OnLoginResult:       loginResult(reg, "oidc"),
+			Logger:              logger,
 		}
+		provider := oidcserver.NewProvider(cfg, oidcKeys, &store.OIDCCodeStore{Pool: pool}, sessionStore, &store.RevokedTokenStore{Pool: pool}, holder.Get, sessions.CurrentUserWithAuthTime, webHandlers, logger, oidcTokenRateLimiter, trustedProxies)
 
 		webMux := webHandlers.NewMux()
 		brand.RegisterRoutes(webMux)
 		resetHandlers := &web.ResetHandlers{
+			SignIn:   signIn,
 			UI:       ui,
 			Tokens:   &store.ResetTokenStore{Pool: pool},
-			Creds:    &store.CredentialStore{Pool: pool},
+			Accounts: accounts,
 			Snapshot: holder.Get,
 			Mail:     mailClient,
 			Hasher:   hasher,
-			Audit:    auditStore,
-			Sessions: sessions,
 			BaseURL:  cfg.OIDC.Issuer,
 			Policy: auth.PasswordPolicy{
 				MinLength:   cfg.PasswordPolicy.MinLength,
@@ -290,35 +300,15 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			Logger:      logger,
 			RateLimiter: resetRateLimiter,
 		}
-		resetHandlers.RegisterRoutes(webMux, trustedProxies, sessions.CurrentUser, cfg.AdminUI.AdminGroup)
-
-		mfaHandlers := &web.MFAHandlers{
-			UI:             ui,
-			Snapshot:       holder.Get,
-			Settings:       mfaSettings,
-			Challenges:     mfaChallenges,
-			Mail:           mailClient,
-			Sessions:       sessions,
-			TrustedProxies: trustedProxies,
-			Audit:          auditStore,
-			Logger:         logger,
-			TOTP:           totpStore,
-			Policy:         mfaPolicy,
-			Issuer:         cfg.TOTP.Issuer,
+		adminGroup := ""
+		if cfg.AdminUI.Enabled {
+			adminGroup = cfg.AdminUI.AdminGroup
 		}
-		mfaHandlers.RegisterRoutes(webMux)
+		resetHandlers.RegisterRoutes(webMux, trustedProxies, sessions.CurrentUser, adminGroup)
 
+		(&web.MFAHandlers{SignIn: signIn, Settings: mfaSettings, Issuer: cfg.TOTP.Issuer}).RegisterRoutes(webMux)
 		if totpStore != nil {
-			(&web.TOTPHandlers{
-				UI:             ui,
-				Store:          totpStore,
-				Snapshot:       holder.Get,
-				Sessions:       sessions,
-				TrustedProxies: trustedProxies,
-				Audit:          auditStore,
-				Issuer:         cfg.TOTP.Issuer,
-				Logger:         logger,
-			}).RegisterRoutes(webMux)
+			(&web.TOTPHandlers{SignIn: signIn, Issuer: cfg.TOTP.Issuer}).RegisterRoutes(webMux)
 		}
 
 		if cfg.WebAuthn.Enabled {
@@ -337,21 +327,11 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 					Credentials:    webauthnCredentials,
 					Ceremonies:     &store.WebAuthnCeremonyStore{Pool: pool},
 					Snapshot:       holder.Get,
+					SignIn:         signIn,
 					Sessions:       sessions,
 					TrustedProxies: trustedProxies,
-					Audit:          auditStore,
-					OnLoginResult: func(success bool, d time.Duration) {
-						if reg == nil {
-							return
-						}
-						result := "failure"
-						if success {
-							result = "success"
-						}
-						reg.LoginAttemptsTotal.WithLabelValues("passkey", result).Inc()
-						reg.LoginDurationSeconds.WithLabelValues("passkey").Observe(d.Seconds())
-					},
-					Logger: logger,
+					OnLoginResult:  loginResult(reg, "passkey"),
+					Logger:         logger,
 				}
 				passkeyHandlers.RegisterRoutes(webMux)
 				webHandlers.Passkeys = webauthnCredentials
@@ -370,15 +350,11 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 				ConfigEditorEnabled: cfg.AdminUI.ConfigEditor.Enabled,
 				TrustedProxies:      trustedProxies,
 				OnSMTPTest: func(success bool) {
-					if reg == nil {
-						return
+					if reg != nil {
+						reg.SMTPTestTotal.Inc(resultLabel(success))
 					}
-					result := "failure"
-					if success {
-						result = "success"
-					}
-					reg.SMTPTestTotal.WithLabelValues(result).Inc()
 				},
+				Audit:  signIn.RecordAudit,
 				Logger: logger,
 			}
 			adminMux := adminHandlers.NewMux()
@@ -397,32 +373,33 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 		mux.Handle("/introspect", oidcMux)
 		mux.Handle("/endsession", oidcMux)
 		mux.HandleFunc("/healthz", healthzHandler)
-		mux.HandleFunc("/readyz", readyzHandler(pool))
+		mux.HandleFunc("/readyz", readyzHandler(pool, logger))
+		handler := secureHeaders(mux)
 
 		if cfg.OIDC.ListenAddr != "" {
-			httpSrv := &http.Server{Addr: cfg.OIDC.ListenAddr, Handler: mux}
+			httpSrv := newHTTPServer(cfg.OIDC.ListenAddr, handler, nil, cfg.SMTP.Timeout.Std())
 			addr := cfg.OIDC.ListenAddr
 			g.Go(func() error {
 				logger.Info("oidc/web listener started", "component", "oidcserver", "addr", addr, "tls", false)
-				return serveHTTPUntilDone(gctx, httpSrv, false, logger)
+				return serveHTTPUntilDone(gctx, httpSrv, logger)
 			})
 		}
 		if cfg.OIDC.SecureListenAddr != "" {
-			tlsCfg, err := buildTLSConfig(gctx, cfg.TLS, cfg.OIDC.TLS, logger)
+			tlsCfg, err := buildTLSConfig(gctx, "https", cfg.TLS, cfg.OIDC.TLS, logger, reg)
 			if err != nil {
 				return fmt.Errorf("oidc TLS: %w", err)
 			}
-			httpSrv := &http.Server{Addr: cfg.OIDC.SecureListenAddr, Handler: mux, TLSConfig: tlsCfg}
+			httpSrv := newHTTPServer(cfg.OIDC.SecureListenAddr, handler, tlsCfg, cfg.SMTP.Timeout.Std())
 			addr := cfg.OIDC.SecureListenAddr
 			g.Go(func() error {
 				logger.Info("oidc/web listener started", "component", "oidcserver", "addr", addr, "tls", true)
-				return serveHTTPUntilDone(gctx, httpSrv, true, logger)
+				return serveHTTPUntilDone(gctx, httpSrv, logger)
 			})
 		}
 	}
 
 	if cfg.Verify.SecureListenAddr != "" {
-		tlsCfg, err := buildTLSConfig(gctx, cfg.TLS, cfg.Verify.TLS, logger)
+		tlsCfg, err := buildTLSConfig(gctx, "verify", cfg.TLS, cfg.Verify.TLS, logger, reg)
 		if err != nil {
 			return fmt.Errorf("verify API TLS: %w", err)
 		}
@@ -434,100 +411,55 @@ func Run(ctx context.Context, cfg *config.ServerConfig, holder *config.SnapshotH
 			Audit:         auditStore,
 			Logger:        logger,
 		}).RegisterRoutes(mux)
-		httpSrv := &http.Server{Addr: cfg.Verify.SecureListenAddr, Handler: mux, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
+		httpSrv := newHTTPServer(cfg.Verify.SecureListenAddr, mux, tlsCfg, 0)
 		addr := cfg.Verify.SecureListenAddr
 		g.Go(func() error {
 			logger.Info("verify API listener started", "component", "verifyapi", "addr", addr, "tls", true)
-			return serveHTTPUntilDone(gctx, httpSrv, true, logger)
+			return serveHTTPUntilDone(gctx, httpSrv, logger)
 		})
 	}
 
 	if cfg.Metrics.ListenAddr != "" && reg != nil {
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", reg.Handler())
-		metricsSrv := &http.Server{Addr: cfg.Metrics.ListenAddr, Handler: mux}
+		metricsSrv := newHTTPServer(cfg.Metrics.ListenAddr, mux, nil, 0)
 		g.Go(func() error {
 			logger.Info("metrics listener started", "component", "metrics", "addr", cfg.Metrics.ListenAddr)
-			return serveHTTPUntilDone(gctx, metricsSrv, false, logger)
+			return serveHTTPUntilDone(gctx, metricsSrv, logger)
 		})
 
 		g.Go(func() error { return reportActiveSessions(gctx, sessionStore, reg) })
 	}
 
+	g.Go(func() error { return maintain(gctx, cfg, pool, oidcKeys, logger) })
+
 	return g.Wait()
 }
 
-func healthzHandler(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("ok"))
-}
-
-func readyzHandler(pool *pgxpool.Pool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := pool.Ping(ctx); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("db unavailable: " + err.Error()))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	}
-}
-
-func serveHTTPUntilDone(ctx context.Context, srv *http.Server, useTLS bool, logger *slog.Logger) error {
-	errCh := make(chan error, 1)
-	go func() {
-		var err error
-		if useTLS {
-			err = srv.ListenAndServeTLS("", "") // certs come from srv.TLSConfig.GetCertificate
-		} else {
-			err = srv.ListenAndServe()
-		}
-		errCh <- err
-	}()
-	select {
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			logger.Error("graceful shutdown failed", "component", "server", "addr", srv.Addr, "error", err)
-		}
-		return nil
-	case err := <-errCh:
-		if err == http.ErrServerClosed {
-			return nil
-		}
-		return err
-	}
-}
-
-// maintainOIDCState runs on every replica: it checks whether the shared
-// signing key is due for rotation (safe to call concurrently -- see
-// store.OIDCKeyStore.RotateIfDue, which serializes racing replicas via row
-// locking), refreshing this replica's local key cache either way so a
-// rotation performed by another replica is picked up promptly, and sweeps
-// expired authorization codes so the table doesn't grow unbounded.
-func maintainOIDCState(ctx context.Context, keys *oidcserver.KeyStore, codes *store.OIDCCodeStore, revocations *store.RevokedTokenStore, algorithm string, rotationInterval, overlap time.Duration, logger *slog.Logger) error {
+// maintain runs on every replica: it deletes expired rows, and checks whether
+// the shared signing key is due for rotation (safe to call concurrently -- see
+// store.OIDCKeyStore.RotateIfDue), refreshing this replica's local key cache
+// either way so a rotation performed by another replica is picked up promptly.
+// keys is nil without an OIDC listener.
+func maintain(ctx context.Context, cfg *config.ServerConfig, pool *pgxpool.Pool, keys *oidcserver.KeyStore, logger *slog.Logger) error {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
+		if err := store.DeleteExpired(ctx, pool, cfg.AuditRetention.Std()); err != nil && ctx.Err() == nil {
+			logger.Error("cleaning up expired data failed", "component", "store", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if rotated, err := keys.RotateIfDue(ctx, algorithm, rotationInterval, overlap); err != nil {
-				logger.Error("oidc signing key rotation failed", "component", "oidcserver", "error", err)
-			} else if rotated {
-				logger.Info("oidc signing key rotated", "component", "oidcserver")
-			}
-			if _, err := codes.DeleteExpired(ctx); err != nil {
-				logger.Error("oidc authorization code cleanup failed", "component", "oidcserver", "error", err)
-			}
-			if _, err := revocations.DeleteExpired(ctx); err != nil {
-				logger.Error("oidc revoked token cleanup failed", "component", "oidcserver", "error", err)
-			}
+		}
+		if keys == nil {
+			continue
+		}
+		if rotated, err := keys.RotateIfDue(ctx, cfg.OIDC.SigningAlg, cfg.OIDC.KeyRotationInterval.Std(), cfg.OIDC.KeyOverlap.Std()); err != nil {
+			logger.Error("oidc signing key rotation failed", "component", "oidcserver", "error", err)
+		} else if rotated {
+			logger.Info("oidc signing key rotated", "component", "oidcserver")
 		}
 	}
 }
@@ -536,13 +468,40 @@ func reportActiveSessions(ctx context.Context, sessions *store.SessionStore, reg
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
+		if n, err := sessions.CountActive(ctx); err == nil {
+			reg.ActiveSessions.Set(float64(n))
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if n, err := sessions.CountActive(ctx); err == nil {
-				reg.ActiveSessions.Set(float64(n))
-			}
+		}
+	}
+}
+
+func reportPool(pool *pgxpool.Pool, reg *metrics.Registry) {
+	reg.OnCollect(func() {
+		s := pool.Stat()
+		reg.DBPoolConnections.Set(float64(s.AcquiredConns()), "in_use")
+		reg.DBPoolConnections.Set(float64(s.IdleConns()), "idle")
+		reg.DBPoolConnections.Set(float64(s.MaxConns()), "max")
+		reg.DBPoolAcquireSeconds.Set(s.AcquireCount(), s.AcquireDuration())
+	})
+}
+
+func resultLabel(success bool) string {
+	if success {
+		return "success"
+	}
+	return "failure"
+}
+
+// loginResult returns what records the outcome of a login in the metrics.
+func loginResult(reg *metrics.Registry, protocol string) func(success bool, d time.Duration) {
+	return func(success bool, d time.Duration) {
+		if reg != nil {
+			reg.LoginAttemptsTotal.Inc(protocol, resultLabel(success))
+			reg.LoginDurationSeconds.Observe(d, protocol)
 		}
 	}
 }

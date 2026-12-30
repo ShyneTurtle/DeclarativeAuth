@@ -24,6 +24,10 @@ func warnInsecureConfig(cfg *config.ServerConfig, logger *slog.Logger) {
 		logger.Warn(config.EnvLDAPRequireTLS+" is false: LDAP bind credentials and search results may be sent unencrypted, since the plaintext listener no longer requires StartTLS before allowing Bind/Search",
 			"component", "startup", "listener", "ldap")
 	}
+	if cfg.SMTP.Host != "" && !cfg.SMTP.RequireTLS && !cfg.SMTP.ImplicitTLS {
+		logger.Warn("emails, including password reset links and MFA codes, are sent unencrypted if "+cfg.SMTP.Host+" doesn't offer STARTTLS: set "+config.EnvSMTPRequireTLS+"=true to refuse that, unless the network up to it is trusted",
+			"component", "startup")
+	}
 	if cfg.LDAP.AllowAnonymousBind {
 		logger.Warn(config.EnvLDAPAllowAnonymousBind+" is true: unauthenticated clients can query LDAP search (including flattened group membership) without presenting any credentials",
 			"component", "startup")
